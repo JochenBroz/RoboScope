@@ -276,6 +276,18 @@ function jsonPost(body) {
 
 let cameraConnected = false;
 let liveActive = false;
+// "Dirty"-Flag statt reiner Fokus-Prüfung: sobald der Nutzer Gain/Exposure
+// anfasst, überschreibt kein periodischer Status-Poll mehr die Felder -
+// auch nicht, nachdem der Fokus (z. B. durch Klicks in der Montierungs-
+// Sektion) längst weg ist. Erst "Übernehmen" oder ein frischer Connect
+// gelten wieder als synchronisiert.
+let gainExposureDirty = false;
+
+function markGainExposureDirty() {
+  gainExposureDirty = true;
+}
+document.getElementById("in-gain").addEventListener("input", markGainExposureDirty);
+document.getElementById("in-exposure").addEventListener("input", markGainExposureDirty);
 
 function setStatus(status) {
   cameraConnected = status.connected;
@@ -289,10 +301,8 @@ function setStatus(status) {
   if (!cameraConnected && liveActive) {
     stopLive();
   }
-  if (!document.activeElement || document.activeElement.id !== "in-gain") {
+  if (!gainExposureDirty) {
     document.getElementById("in-gain").value = status.gain;
-  }
-  if (!document.activeElement || document.activeElement.id !== "in-exposure") {
     document.getElementById("in-exposure").value = status.exposure_s;
   }
 }
@@ -309,6 +319,7 @@ async function refreshStatus() {
 async function connectCamera() {
   log("Verbinde...");
   try {
+    gainExposureDirty = false; // frischer Connect -> echten Geräte-Status übernehmen
     setStatus(await api("/connect", { method: "POST" }));
     log("Verbunden.");
   } catch (e) {
@@ -329,11 +340,13 @@ async function applySettings() {
   const gain = parseInt(document.getElementById("in-gain").value, 10);
   const exposure_s = parseFloat(document.getElementById("in-exposure").value);
   try {
-    setStatus(await api("/settings", {
+    const status = await api("/settings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ gain, exposure_s }),
-    }));
+    });
+    gainExposureDirty = false; // jetzt wieder synchron mit dem Gerät
+    setStatus(status);
     log("Einstellungen übernommen.");
   } catch (e) {
     log("Fehler: " + e.message, true);
