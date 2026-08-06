@@ -8,12 +8,24 @@ Instanz bedient später auch den Raspberry Pi, kein separater Webserver
 nötig.
 """
 
+import logging
 from pathlib import Path
 
-from fastapi import FastAPI
-from fastapi.staticfiles import StaticFiles
+# Muss VOR den backend.app.api-Importen passieren: sobald irgendein
+# importiertes Modul (z. B. zwoasi) selbst als erstes eine logging.warning()
+# o.ä. absetzt, konfiguriert Python beim ersten Aufruf implizit einen
+# Default-Handler auf Level WARNING - ein späteres basicConfig() ohne
+# force=True wäre dann wirkungslos und logger.info(...) bliebe stumm.
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    force=True,
+)
 
-from backend.app.api import calibration, camera, goto, mount
+from fastapi import FastAPI  # noqa: E402
+from fastapi.staticfiles import StaticFiles  # noqa: E402
+
+from backend.app.api import calibration, camera, goto, mount  # noqa: E402
 
 app = FastAPI(
     title="RoboScope",
