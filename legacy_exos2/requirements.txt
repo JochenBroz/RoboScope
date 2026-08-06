@@ -1,0 +1,8 @@
+pyserial
+numpy
+zwoasi
+matplotlib
+opencv-python
+astropy
+photutils
+jupyter

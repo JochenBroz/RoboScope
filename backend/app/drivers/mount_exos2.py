@@ -1,14 +1,146 @@
 """Ansteuerung der Bresser EXOS II (GoTo) per USB/seriell.
 
-TODO: Aus dem bestehenden Repo (github.com/JochenBroz/Exos2) übernehmen,
-siehe legacy_exos2/. Geplante Schnittstelle:
+Protokoll und Grundlogik übernommen aus dem ursprünglichen Exos2-Repo
+(github.com/JochenBroz/Exos2, exos2.py), auf eine wiederverwendbare
+Treiberklasse umgestellt: kein Flask, keine automatische Verbindung beim
+Import (`connect()` wird explizit von der API-Schicht aufgerufen).
+
+Koordinatenkonvention (wie im Original): RA in Stunden [0, 24), DEC in
+Grad [-90, 90] – Teleskop-Koordinaten, wie sie der GoTo-Controller selbst
+zählt (siehe docs/roboscope_algorithm.md für den Unterschied zu realen
+RA/DEC).
+"""
+
+from __future__ import annotations
+
+import atexit
+import logging
+import struct
+import threading
+
+import numpy as np
+import serial
+
+logger = logging.getLogger(__name__)
+
 
 class Exos2Mount:
-    def connect(self, port: str = "auto") -> None: ...
-    def disconnect(self) -> None: ...
-    def get_position(self) -> tuple[float, float]:
-        '''Aktuelle Teleskop-RA/DEC in Grad.'''
-    def slew_to(self, ra_deg: float, dec_deg: float) -> None: ...
-    def stop(self) -> None: ...
-    def is_slewing(self) -> bool: ...
-"""
+    _PREFIX = b"\x55\xaa\x01\x09"
+    _CMDS = {
+        "null": b"\x00",
+        "east": b"\x01",
+        "west": b"\x02",
+        "north": b"\x04",
+        "south": b"\x08",
+        "stop": b"\x1d",
+        "park": b"\x1e",
+        "site": b"\x1f",
+        "disc": b"\x22",
+        "goto": b"\x23",
+        "sync": b"\x24",
+        "set_site": b"\x25",
+        "set_data": b"\x26",
+        "pos": b"\xff",
+    }
+
+    def __init__(self, port: str = "/dev/ttyUSB0", baudrate: int = 9600, timeout: float = 3.0):
+        self._port = port
+        self._baudrate = baudrate
+        self._timeout = timeout
+        self._ser: serial.Serial | None = None
+        self._lock = threading.Lock()
+        self.site_lon: float | None = None
+        self.site_lat: float | None = None
+
+    # -- Verbindung -------------------------------------------------------
+    def connect(self) -> None:
+        self._ser = serial.Serial(self._port, self._baudrate, timeout=self._timeout)
+        self._write_command("site")
+        self.site_lon, self.site_lat = self._read_float()
+        logger.info("Mount verbunden (%s): Site LON=%s LAT=%s", self._port, self.site_lon, self.site_lat)
+        atexit.register(self.disconnect)
+
+    def disconnect(self) -> None:
+        if self._ser is not None:
+            try:
+                self._write_command("disc")
+            finally:
+                self._ser.close()
+                self._ser = None
+
+    @property
+    def is_connected(self) -> bool:
+        return self._ser is not None and self._ser.is_open
+
+    # -- Low-Level ----------------------------------------------------------
+    def _write_command(self, cmd: str, arg1: bytes = b"\x00\x00\x00\x00", arg2: bytes = b"\x00\x00\x00\x00") -> None:
+        command = self._PREFIX + self._CMDS[cmd] + arg1 + arg2
+        logger.debug('Sende Kommando "%s": %s', cmd, command.hex())
+        with self._lock:
+            self._ser.write(command)
+
+    def _write_float_command(self, cmd: str, arg1: float, arg2: float) -> None:
+        self._write_command(cmd, struct.pack("<f", arg1), struct.pack("<f", arg2))
+
+    def _read_float(self) -> tuple[float | None, float | None]:
+        with self._lock:
+            data = self._ser.read(13)
+        if len(data) == 13:
+            val1 = struct.unpack("<f", data[-8:-4])[0]
+            val2 = struct.unpack("<f", data[-4:])[0]
+            return val1, val2
+        return None, None
+
+    # -- Öffentliche API ------------------------------------------------------
+    def get_position(self) -> tuple[float | None, float | None]:
+        """Aktuelle Teleskop-Position (RA in Stunden, DEC in Grad)."""
+        self._write_command("pos")
+        return self._read_float()
+
+    def slew_to(self, ra_hours: float, dec_deg: float) -> None:
+        """Fährt die angegebene Teleskop-RA/DEC-Position an (GoTo)."""
+        if not self.validate_coordinates(ra_hours, dec_deg):
+            raise ValueError(f"RA/DEC außerhalb des gültigen Bereichs: {ra_hours}h, {dec_deg}°")
+        self._write_float_command("goto", ra_hours, dec_deg)
+
+    def stop(self) -> None:
+        self._write_command("stop")
+
+    def park(self) -> None:
+        self._write_command("park")
+
+    def sync(self, ra_hours: float, dec_deg: float) -> None:
+        """Setzt die aktuelle Teleskopposition auf die angegebene RA/DEC
+        (z. B. zur manuellen Erstausrichtung)."""
+        self._write_float_command("sync", ra_hours, dec_deg)
+
+    def move_relative(self, dra_deg: float, ddec_deg: float):
+        """Bewegt relativ zur aktuellen Position (kleine Korrektur-Slews)."""
+        ra, dec = self.get_position()
+        if ra is None or dec is None:
+            return None, None, None, None
+        ra_new, dec_new = self._add_angles(ra, dec, dra_deg, ddec_deg)
+        if not self.validate_coordinates(ra_new, dec_new):
+            return ra, dec, None, None
+        self.slew_to(ra_new, dec_new)
+        return ra, dec, ra_new, dec_new
+
+    @staticmethod
+    def _add_angles(ra_hours: float, dec_deg: float, dra_deg: float, ddec_deg: float):
+        """Addiert einen kartesischen Winkel-Offset unter Berücksichtigung der
+        Kugelgeometrie (statt DEC einfach linear zu addieren)."""
+        ra = ra_hours * 15 + dra_deg
+        dec = dec_deg + ddec_deg
+        ra_rad = ra / 180.0 * np.pi
+        dec_rad = dec / 180.0 * np.pi
+        x = np.sin(ra_rad) * np.cos(dec_rad)
+        y = np.cos(ra_rad) * np.cos(dec_rad)
+        z = np.sin(dec_rad)
+        rho = np.sqrt(x * x + y * y)
+        dec_new = np.arctan2(z, rho) / np.pi * 180.0
+        ra_new = np.arctan2(x, y) / np.pi * 180.0 / 15.0 % 24.0
+        return ra_new, dec_new
+
+    @staticmethod
+    def validate_coordinates(ra_hours: float, dec_deg: float) -> bool:
+        return 0 <= ra_hours <= 24 and -90 <= dec_deg <= 90

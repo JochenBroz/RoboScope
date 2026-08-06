@@ -2,7 +2,9 @@
 
 ## Phase 0 – Projekt-Setup (aktuell)
 - [x] Arbeitsordner & Projektstruktur anlegen
-- [ ] Bestehendes Exos2-Repo (Montierung + ASI-Anbindung) einbinden
+- [x] Bestehendes Exos2-Repo (Montierung + ASI-Anbindung) einbinden –
+      `mount_exos2.py`/`camera_asi.py` als Treiberklassen portiert,
+      `legacy_exos2/` bleibt als Referenz/Rohcode erhalten
 - [ ] Python-Environment (uv/venv) aufsetzen, Basis-Dependencies installieren
 
 ## Phase 1 – Kamerasteuerung (Standard-Funktionen)
@@ -54,6 +56,9 @@
       auf ARM)
 - [ ] Zugriff per WLAN vom Laptop/Handy aus
 - [ ] Autostart-Service
+- [ ] Optional: Pi-eigene HQ-Kamera (IMX477 NoIR) als Weitwinkel-/Finder-Cam
+      einbinden – Ansteuerung via Picamera2 liegt bereits als Referenz in
+      `legacy_exos2/cam_api.py`, noch nicht migriert
 
 ## Später / Ideen (nicht priorisiert)
 - [ ] Autostacking / Live-Stacking
