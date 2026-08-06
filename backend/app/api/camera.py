@@ -23,8 +23,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from backend.app import imaging
+from backend.app.api.mount import get_mount
 from backend.app.config import CAPTURES_DIR, get_config
 from backend.app.drivers.camera_asi import AsiCamera
+from backend.app.drivers.mount_exos2 import Exos2Mount
 from backend.app.models.schemas import CameraSettingsRequest, CameraStatus, CaptureInfo, PlateSolveResult
 from backend.app.platesolve import astap
 
@@ -66,7 +68,33 @@ def _read_capture_info(capture_id: str) -> CaptureInfo:
         timestamp=str(header.get("DATE-OBS", "")),
         width=int(header.get("NAXIS1", 0)),
         height=int(header.get("NAXIS2", 0)),
+        scope_ra_hours=float(header["SCOPERA"]) if "SCOPERA" in header else None,
+        scope_dec_deg=float(header["SCOPEDEC"]) if "SCOPEDEC" in header else None,
     )
+
+
+def _mount_position_header(mount: Exos2Mount) -> dict:
+    """Liefert die aktuelle Teleskop-RA/DEC als FITS-Header-Zusatzfelder,
+    falls die Montierung verbunden ist und eine (nicht zu alte) Position
+    gecacht hat - siehe mount_exos2.py: get_position() liefert (None, None),
+    wenn noch keine automatische Positionsmeldung eingetroffen ist.
+
+    Best-effort: liefert {} statt einen Fehler zu werfen, falls die
+    Montierung nicht verbunden ist oder ihre Position (noch) nicht kennt -
+    eine Aufnahme soll auch ohne Montierung möglich sein."""
+    if not mount.is_connected:
+        return {}
+    try:
+        ra, dec = mount.get_position()
+    except Exception as exc:
+        logger.warning("Konnte Montierungsposition nicht für FITS-Header lesen: %s", exc)
+        return {}
+    if ra is None or dec is None:
+        return {}
+    return {
+        "SCOPERA": (round(ra, 6), "Teleskop-RA [h], unkalibriert"),
+        "SCOPEDEC": (round(dec, 6), "Teleskop-DEC [deg], unkalibriert"),
+    }
 
 
 @router.get("/status", response_model=CameraStatus)
@@ -102,11 +130,11 @@ def set_settings(body: CameraSettingsRequest, cam: AsiCamera = Depends(get_camer
 
 
 @router.post("/capture", response_model=CaptureInfo)
-def capture(cam: AsiCamera = Depends(get_camera)):
+def capture(cam: AsiCamera = Depends(get_camera), mount: Exos2Mount = Depends(get_mount)):
     if not cam.is_connected:
         raise HTTPException(status_code=409, detail="Kamera nicht verbunden")
     capture_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    cam.capture_fits(str(_capture_path(capture_id)))
+    cam.capture_fits(str(_capture_path(capture_id)), header_extra=_mount_position_header(mount))
     return _read_capture_info(capture_id)
 
 

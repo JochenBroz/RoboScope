@@ -12,6 +12,7 @@ from astropy.io import fits
 from fastapi.testclient import TestClient
 
 from backend.app.api.camera import get_camera
+from backend.app.api.mount import get_mount
 from backend.app.main import app
 
 
@@ -56,6 +57,9 @@ class FakeAsiCamera:
         header["GAIN"] = self.gain
         header["EXPTIME"] = self.exposure_s
         header["DATE-OBS"] = "2026-08-06T20:00:00+00:00"
+        if header_extra:
+            for key, value in header_extra.items():
+                header[key] = value
         fits.PrimaryHDU(data=data, header=header).writeto(path, overwrite=True)
         return path
 
@@ -199,6 +203,54 @@ def test_solve_capture_failure_is_reported_not_raised(client, fake_camera, monke
 def test_solve_unknown_capture_returns_404(client, fake_camera):
     resp = client.post("/api/camera/captures/does-not-exist/solve")
     assert resp.status_code == 404
+
+
+def test_capture_without_mount_connected_has_no_scope_position(client, fake_camera):
+    # Kein dependency_override für get_mount -> reale (aber nie verbundene)
+    # Exos2Mount-Singleton-Instanz, is_connected ist False. Aufnahme muss
+    # trotzdem klappen, nur ohne Teleskop-Position im Header.
+    client.post("/api/camera/connect")
+    info = client.post("/api/camera/capture").json()
+    assert info["scope_ra_hours"] is None
+    assert info["scope_dec_deg"] is None
+
+
+def test_capture_embeds_mount_position_when_connected(client, fake_camera):
+    class FakeConnectedMount:
+        is_connected = True
+
+        def get_position(self):
+            return 5.575, -5.39
+
+    app.dependency_overrides[get_mount] = lambda: FakeConnectedMount()
+    try:
+        client.post("/api/camera/connect")
+        info = client.post("/api/camera/capture").json()
+        assert info["scope_ra_hours"] == pytest.approx(5.575)
+        assert info["scope_dec_deg"] == pytest.approx(-5.39)
+
+        # Auch in der Liste (aus dem FITS-Header neu gelesen) sichtbar.
+        listed = next(c for c in client.get("/api/camera/captures").json() if c["id"] == info["id"])
+        assert listed["scope_ra_hours"] == pytest.approx(5.575)
+    finally:
+        app.dependency_overrides.pop(get_mount, None)
+
+
+def test_capture_with_mount_connected_but_no_position_yet(client, fake_camera):
+    class FakeConnectedMountNoFix:
+        is_connected = True
+
+        def get_position(self):
+            return None, None  # z. B. direkt nach connect(), noch keine Meldung eingetroffen
+
+    app.dependency_overrides[get_mount] = lambda: FakeConnectedMountNoFix()
+    try:
+        client.post("/api/camera/connect")
+        info = client.post("/api/camera/capture").json()
+        assert info["scope_ra_hours"] is None
+        assert info["scope_dec_deg"] is None
+    finally:
+        app.dependency_overrides.pop(get_mount, None)
 
 
 def test_live_view_without_connection_fails(client, fake_camera):

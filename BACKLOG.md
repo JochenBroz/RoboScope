@@ -76,6 +76,15 @@
       +24.9°, Rotation -0.29°, Pixelskala 1.17"/px)
 
 ## Phase 4 – RoboScope-Kalibrierung (Kernfeature)
+- [x] Teleskop-RA/DEC wird bei jeder Aufnahme automatisch mit gespeichert
+      (FITS-Header SCOPERA/SCOPEDEC, sofern Montierung verbunden ist und
+      eine Position gecacht hat - siehe `_mount_position_header()` in
+      `api/camera.py`), in der Aufnahmenliste im Web-Interface sichtbar.
+      Zusammen mit der realen RA/DEC aus dem Plate-Solving (Phase 3) ergibt
+      das pro Aufnahme direkt ein (Teleskop-RA/DEC, reale RA/DEC)-Paar -
+      der Rohstoff für die Ausgleichsrechnung unten. Für die manuell
+      gesammelten ersten Kalibrierpunkte (Feldtest siehe Phase 3) reicht das
+      schon aus, ganz ohne automatisierten Kalibrier-Workflow.
 - [ ] Koordinatentransformationen: Alt/Az ⟷ RA/DEC für Standort + Zeitpunkt
       (astropy)
 - [ ] Ablauf „Kalibrierserie“: mehrere Testaufnahmen in unterschiedliche

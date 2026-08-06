@@ -23,6 +23,13 @@ class CaptureInfo(BaseModel):
     timestamp: str
     width: int
     height: int
+    # Teleskop-RA/DEC (Mount-Rohwert, noch NICHT die reale Himmelsposition -
+    # siehe docs/roboscope_algorithm.md), zum Aufnahmezeitpunkt von der
+    # Montierung gemeldet, falls sie beim Capture verbunden war. None, wenn
+    # die Montierung zum Zeitpunkt der Aufnahme nicht verbunden war oder
+    # ihre Position gerade nicht bekannt war.
+    scope_ra_hours: float | None = None
+    scope_dec_deg: float | None = None
 
 
 class PlateSolveResult(BaseModel):
