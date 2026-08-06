@@ -33,6 +33,19 @@ import serial.tools.list_ports
 logger = logging.getLogger(__name__)
 
 
+# macOS listet neben echten USB-Seriell-Adaptern auch jede Menge virtuelle/
+# irrelevante "cu."-Geräte (Bluetooth-Kopplungen, den Kernel-Debug-Port
+# /dev/cu.debug-console, o.ä.) - "erster Treffer gewinnt" hat in der Praxis
+# genau diese ausgewählt statt des echten Adapters. Deshalb: bekannte
+# USB-Seriell-Namensmuster bevorzugen, bekannte Nicht-Kandidaten ausschließen.
+_PREFERRED_PATTERNS = ("usbserial", "usbmodem", "wchusbserial", "slab_usbtouart", "ftdi", "ttyusb", "ttyacm")
+_EXCLUDED_PATTERNS = ("bluetooth", "debug-console")
+
+
+def _port_text(p) -> str:
+    return f"{p.device} {p.description or ''}".lower()
+
+
 def resolve_port() -> str:
     """Sucht eine serielle USB-Schnittstelle, falls kein Port explizit
     konfiguriert ist. Wirft FileNotFoundError mit einer Anleitung, falls
@@ -48,14 +61,16 @@ def resolve_port() -> str:
             "und erneut versuchen, oder Port explizit setzen: Umgebungsvariable "
             "MOUNT_SERIAL_PORT oder config/telescopes.yaml (mount.port)."
         )
-    non_bluetooth = [
-        p for p in ports if "bluetooth" not in (p.description or "").lower() and "bluetooth" not in p.device.lower()
-    ]
-    chosen = (non_bluetooth or ports)[0]
+
+    preferred = [p for p in ports if any(pat in _port_text(p) for pat in _PREFERRED_PATTERNS)]
+    fallback = [p for p in ports if not any(pat in _port_text(p) for pat in _EXCLUDED_PATTERNS)]
+    candidates = preferred or fallback or ports
+    chosen = candidates[0]
+
     if len(ports) > 1:
         logger.info(
-            "Mehrere serielle Schnittstellen gefunden (%s), verwende %s. Bei Bedarf über "
-            "MOUNT_SERIAL_PORT oder config/telescopes.yaml (mount.port) explizit setzen.",
+            "Mehrere serielle Schnittstellen gefunden (%s), verwende %s. Falls das der falsche "
+            "Port ist: MOUNT_SERIAL_PORT oder config/telescopes.yaml (mount.port) explizit setzen.",
             ", ".join(p.device for p in ports),
             chosen.device,
         )
@@ -100,30 +115,60 @@ class Exos2Mount:
         atexit.register(self.disconnect)
 
     def disconnect(self) -> None:
-        if self._ser is not None:
+        if self._ser is None:
+            return
+        try:
+            self._write_command("disc")
+        except Exception as exc:
+            # Abschiedskommando ist best effort - wenn die Verbindung eh
+            # schon tot ist, soll disconnect() trotzdem sauber durchlaufen
+            # statt eine kaputte Verbindung endlos am Leben zu halten.
+            logger.warning("Fehler beim Trennen (ignoriert): %s", exc)
+        finally:
             try:
-                self._write_command("disc")
-            finally:
                 self._ser.close()
-                self._ser = None
+            except Exception:
+                pass
+            self._ser = None
 
     @property
     def is_connected(self) -> bool:
         return self._ser is not None and self._ser.is_open
 
     # -- Low-Level ----------------------------------------------------------
+    def _handle_io_error(self, exc: Exception) -> None:
+        logger.error("Serielle Verbindung zur Montierung verloren: %s", exc)
+        if self._ser is not None:
+            try:
+                self._ser.close()
+            except Exception:
+                pass
+        self._ser = None
+
     def _write_command(self, cmd: str, arg1: bytes = b"\x00\x00\x00\x00", arg2: bytes = b"\x00\x00\x00\x00") -> None:
+        if self._ser is None:
+            raise RuntimeError("Montierung nicht verbunden")
         command = self._PREFIX + self._CMDS[cmd] + arg1 + arg2
         logger.debug('Sende Kommando "%s": %s', cmd, command.hex())
-        with self._lock:
-            self._ser.write(command)
+        try:
+            with self._lock:
+                self._ser.write(command)
+        except Exception as exc:
+            self._handle_io_error(exc)
+            raise
 
     def _write_float_command(self, cmd: str, arg1: float, arg2: float) -> None:
         self._write_command(cmd, struct.pack("<f", arg1), struct.pack("<f", arg2))
 
     def _read_float(self) -> tuple[float | None, float | None]:
-        with self._lock:
-            data = self._ser.read(13)
+        if self._ser is None:
+            raise RuntimeError("Montierung nicht verbunden")
+        try:
+            with self._lock:
+                data = self._ser.read(13)
+        except Exception as exc:
+            self._handle_io_error(exc)
+            raise
         if len(data) == 13:
             val1 = struct.unpack("<f", data[-8:-4])[0]
             val2 = struct.unpack("<f", data[-4:])[0]

@@ -40,7 +40,13 @@ def get_mount() -> Exos2Mount:
 def _status(m: Exos2Mount) -> MountStatus:
     ra, dec = (None, None)
     if m.is_connected:
-        ra, dec = m.get_position()
+        try:
+            ra, dec = m.get_position()
+        except Exception as exc:
+            # Verbindung kann zwischen is_connected-Check und Positions-
+            # abfrage sterben (z. B. USB-Adapter gezogen) - dann sauber als
+            # "getrennt" melden statt den Request mit 500 crashen zu lassen.
+            logger.warning("Positionsabfrage fehlgeschlagen: %s", exc)
     return MountStatus(
         connected=m.is_connected,
         ra_hours=ra,
@@ -53,6 +59,16 @@ def _status(m: Exos2Mount) -> MountStatus:
 def _require_connected(m: Exos2Mount) -> None:
     if not m.is_connected:
         raise HTTPException(status_code=409, detail="Montierung nicht verbunden")
+
+
+def _run_command(action: str, fn, *args) -> None:
+    """Führt einen Montierungsbefehl aus und übersetzt Kommunikationsfehler
+    (z. B. USB-Verbindung verloren) in eine saubere 500-Antwort statt eines
+    unbehandelten Absturzes."""
+    try:
+        fn(*args)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"{action} fehlgeschlagen: {exc}") from exc
 
 
 @router.get("/status", response_model=MountStatus)
@@ -83,20 +99,22 @@ def goto(body: MountGotoRequest, m: Exos2Mount = Depends(get_mount)):
         m.slew_to(body.ra_hours, body.dec_deg)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"GoTo fehlgeschlagen: {exc}") from exc
     return _status(m)
 
 
 @router.post("/stop", response_model=MountStatus)
 def stop(m: Exos2Mount = Depends(get_mount)):
     _require_connected(m)
-    m.stop()
+    _run_command("Stop", m.stop)
     return _status(m)
 
 
 @router.post("/park", response_model=MountStatus)
 def park(m: Exos2Mount = Depends(get_mount)):
     _require_connected(m)
-    m.park()
+    _run_command("Parken", m.park)
     return _status(m)
 
 
@@ -106,7 +124,7 @@ def sync(body: MountGotoRequest, m: Exos2Mount = Depends(get_mount)):
     für die manuelle Erstausrichtung (z. B. nachdem ein bekannter Stern
     zentriert wurde)."""
     _require_connected(m)
-    m.sync(body.ra_hours, body.dec_deg)
+    _run_command("Sync", m.sync, body.ra_hours, body.dec_deg)
     return _status(m)
 
 
@@ -115,7 +133,12 @@ def move(body: MountMoveRequest, m: Exos2Mount = Depends(get_mount)):
     """Kleine Korrekturbewegung relativ zur aktuellen Position (Nudge),
     z. B. zum Zentrieren eines Objekts nach einem GoTo."""
     _require_connected(m)
-    _ra, _dec, ra_new, dec_new = m.move_relative(body.dra_deg, body.ddec_deg)
+    try:
+        ra, _dec, ra_new, _dec_new = m.move_relative(body.dra_deg, body.ddec_deg)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Bewegung fehlgeschlagen: {exc}") from exc
+    if ra is None:
+        raise HTTPException(status_code=502, detail="Aktuelle Position konnte nicht von der Montierung gelesen werden")
     if ra_new is None:
         raise HTTPException(status_code=422, detail="Bewegung würde ungültige Koordinaten ergeben")
     return _status(m)

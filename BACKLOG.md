@@ -33,8 +33,10 @@
       north/east/south/west-Rohbefehle) nicht implementiert – Protokoll
       unterstützt sie laut exos2.py, aber ohne bekanntes Geschwindigkeits-
       Argument bisher nicht angebunden
-- [ ] Noch nicht mit echter Hardware getestet (nur gegen Fake-Mount, siehe
-      backend/tests/test_mount_api.py)
+- [x] Mit echter Hardware getestet (EXOS II über USB) – dabei zwei Bugs
+      gefunden und gefixt: falsche Port-Auswahl auf macOS (siehe
+      resolve_port(), bevorzugt jetzt usbserial/usbmodem-Muster) und
+      Treiber-Absturz bei I/O-Fehlern statt sauberem "getrennt"-Zustand
 
 ## Phase 3 – Plate-Solving
 - [ ] ASTAP lokal einbinden (Aufruf, Parsing der Lösung: RA/DEC, Rotation, Scale)
