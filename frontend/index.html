@@ -279,11 +279,17 @@
     <div class="row">
       <input id="goto-name" type="text" placeholder="Zielobjekt (z. B. Deneb, M31)" />
       <button id="btn-goto" class="primary" onclick="runGoto()">Ziel anfahren</button>
+      <button id="btn-center" onclick="runCenter()">Feinzentrieren</button>
     </div>
     <div id="goto-result" class="hint">Noch kein Ziel angefahren.</div>
     <div class="hint">Nutzt die zuletzt berechnete RoboScope-Kalibrierung, um die reale
       Himmelsposition in Teleskop-RA/DEC umzurechnen, und fährt sie an. Ohne Kalibrierung
       wird abgelehnt. Namensauflösung braucht Internet (Sesame).</div>
+    <div id="center-result" class="hint">Noch nicht feinzentriert.</div>
+    <div class="hint">"Feinzentrieren" nimmt nach dem GoTo ein Bild auf, löst es und fährt den
+      gemessenen Restfehler direkt an - ohne Kalibriermodell, rein aus dem tatsächlichen
+      Solve-Ergebnis. Wiederholt das bis zur Toleranz oder max. 3 Versuchen. Nutzt dasselbe
+      Zielfeld wie oben.</div>
   </section>
 
   <div id="log"></div>
@@ -660,6 +666,39 @@ async function runGoto() {
   } catch (e) {
     el.textContent = "GoTo fehlgeschlagen.";
     log("GoTo fehlgeschlagen: " + e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function runCenter() {
+  const name = document.getElementById("goto-name").value.trim();
+  const el = document.getElementById("center-result");
+  if (!name) {
+    log("Bitte Zielobjekt eingeben.", true);
+    return;
+  }
+  const btn = document.getElementById("btn-center");
+  btn.disabled = true;
+  el.textContent = "Feinzentriere auf " + name + " (kann mehrere Aufnahmen dauern)...";
+  try {
+    const r = await gotoApi("/center", jsonPost({ name }));
+    let html =
+      (r.converged ? "Zentriert" : "Nicht konvergiert") + " &middot; Restfehler " +
+      (r.final_residual_arcsec != null ? r.final_residual_arcsec.toFixed(1) + '"' : "-") +
+      " &middot; " + r.steps.length + " Versuch(e) &middot; " + r.message;
+    if (r.steps.length) {
+      html += '<br><br><table><thead><tr><th>#</th><th>Aufnahme</th><th>Restfehler</th></tr></thead><tbody>' +
+        r.steps.map(s =>
+          `<tr><td>${s.iteration}</td><td>${s.capture_id}</td><td>${s.residual_arcsec.toFixed(1)}"</td></tr>`
+        ).join("") + '</tbody></table>';
+    }
+    el.innerHTML = html;
+    log(r.converged ? "Feinzentrieren erfolgreich." : "Feinzentrieren nicht konvergiert: " + r.message, !r.converged);
+    await loadCaptures();
+  } catch (e) {
+    el.textContent = "Feinzentrieren fehlgeschlagen.";
+    log("Feinzentrieren fehlgeschlagen: " + e.message, true);
   } finally {
     btn.disabled = false;
   }

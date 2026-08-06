@@ -132,12 +132,39 @@ def set_settings(body: CameraSettingsRequest, cam: AsiCamera = Depends(get_camer
     return _status(cam)
 
 
-@router.post("/capture", response_model=CaptureInfo)
-def capture(cam: AsiCamera = Depends(get_camera), mount: Exos2Mount = Depends(get_mount)):
+def _do_capture(cam: AsiCamera, mount: Exos2Mount) -> str:
+    """Nimmt ein FITS auf (inkl. Teleskop-Positions-Header, falls verfügbar)
+    und liefert die Aufnahme-ID. Eigene Funktion statt nur Endpunkt-Body,
+    damit auch api/goto.py (Feinzentrieren, POST /api/goto/center) dieselbe
+    Aufnahmelogik nutzen kann, ohne sie zu duplizieren oder intern über HTTP
+    gegen sich selbst zu callen."""
     if not cam.is_connected:
         raise HTTPException(status_code=409, detail="Kamera nicht verbunden")
     capture_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     cam.capture_fits(str(_capture_path(capture_id)), header_extra=_mount_position_header(mount))
+    return capture_id
+
+
+def _do_solve(capture_id: str) -> astap.SolveResult:
+    """Wie solve_capture() unten, gibt aber das rohe SolveResult zurück statt
+    des Response-Schemas - für die Wiederverwendung aus api/goto.py."""
+    path = _capture_path(capture_id)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Aufnahme nicht gefunden")
+    cfg = get_config()
+    fov_deg = astap.fov_from_profile(cfg.active)
+    return astap.solve(
+        str(path),
+        executable=cfg.platesolve.executable,
+        search_radius_deg=cfg.platesolve.search_radius_deg,
+        fov_deg=fov_deg,
+        timeout_s=cfg.platesolve.timeout_s,
+    )
+
+
+@router.post("/capture", response_model=CaptureInfo)
+def capture(cam: AsiCamera = Depends(get_camera), mount: Exos2Mount = Depends(get_mount)):
+    capture_id = _do_capture(cam, mount)
     return _read_capture_info(capture_id)
 
 
@@ -178,18 +205,7 @@ def solve_capture(capture_id: str):
     Teleskop-RA/DEC-Stellung die reale Himmelsposition kennen, können wir
     daraus die tatsächliche Achsausrichtung der Montierung bestimmen.
     """
-    path = _capture_path(capture_id)
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="Aufnahme nicht gefunden")
-    cfg = get_config()
-    fov_deg = astap.fov_from_profile(cfg.active)
-    result = astap.solve(
-        str(path),
-        executable=cfg.platesolve.executable,
-        search_radius_deg=cfg.platesolve.search_radius_deg,
-        fov_deg=fov_deg,
-        timeout_s=cfg.platesolve.timeout_s,
-    )
+    result = _do_solve(capture_id)
     return PlateSolveResult(**asdict(result))
 
 

@@ -16,26 +16,56 @@ mit einer klaren Fehlermeldung ab, statt naiv RA/DEC 1:1 an die Montierung
 durchzureichen - genau das unkalibrierte Verhalten war ja der Ausgangspunkt
 des ganzen Projekts.
 
-Nachführung/periodische Korrektur/Verifikation per erneutem Plate-Solve
-(BACKLOG.md Phase 5, weitere Punkte) sind noch nicht implementiert - dieser
-Endpunkt fährt einmalig an, wie ein klassisches GoTo.
+POST /center (Feinzentrieren, "Delta-Nudge"): löst nach einem GoTo das
+verbleibende kleine Restproblem empirisch statt über das Kalibriermodell.
+Hintergrund (siehe Chat vom 2026-08-06/07): reale Feldtests zeigten einen
+systematischen Restfehler, der auch mit vielen zusätzlichen Kalibrierpunkten
+nicht kleiner wurde - Verdacht: mechanischer Schrittverlust (schlechte
+Balance -> Motor verliert unter Last vereinzelt Schritte), was die
+Teleskop-RA/DEC selbst (die Grundlage JEDES Kalibriermodells) verfälscht,
+bevor sie überhaupt in den Fit eingeht. Kein Rotationsmodell kann das
+reparieren. Der Ausweg: nach dem GoTo ein Bild aufnehmen, per ASTAP lösen,
+den realen Restfehler (Soll- vs. Ist-Himmelsposition) direkt 1:1 als
+Teleskop-RA/DEC-Delta anfahren (`mount.move_relative`) - ohne nochmal durchs
+Rotationsmodell zu gehen. Für die kleinen Restwinkel (typischerweise wenige
+Bogenminuten) ist die Näherung "Delta in echten Koordinaten ==  Delta in
+Teleskop-Koordinaten" mehr als gut genug, und sie ist unabhängig davon, ob
+der Restfehler von Polfehler, Backlash, Schrittverlust oder sonst etwas
+kommt - sie korrigiert das tatsächlich beobachtete Ergebnis, nicht ein
+Modell davon. Wiederholt das bis zur Toleranz oder max_iterations, weil ein
+einzelner Korrekturschritt bei mechanischem Schrittverlust selbst wieder
+ungenau sein kann.
+
+Nachführung/periodische Korrektur während des Trackens (BACKLOG.md Phase 5,
+weitere Punkte) sind noch nicht implementiert.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import time
 
+from astropy.coordinates import SkyCoord
+from astropy import units as u
 from fastapi import APIRouter, Depends, HTTPException
 
 from backend.app.api.calibration import _model_path
+from backend.app.api.camera import _do_capture, _do_solve, get_camera
 from backend.app.api.mount import get_mount
 from backend.app.astro.catalog import resolve_target
 from backend.app.astro.site import location_from_config, now_utc
 from backend.app.calibration.roboscope import CalibrationModel
 from backend.app.config import get_config
+from backend.app.drivers.camera_asi import AsiCamera
 from backend.app.drivers.mount_exos2 import Exos2Mount
-from backend.app.models.schemas import GotoTargetRequest, GotoTargetResult
+from backend.app.models.schemas import (
+    CenteringStepInfo,
+    GotoCenterRequest,
+    GotoCenterResult,
+    GotoTargetRequest,
+    GotoTargetResult,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -56,20 +86,72 @@ def _load_calibration() -> CalibrationModel:
     return CalibrationModel.from_dict(json.loads(path.read_text()))
 
 
+def _resolve_target_radec(name: str | None, ra_hours: float | None, dec_deg: float | None) -> tuple[float, float]:
+    """Zielobjekt (Katalogname ODER direkte RA/DEC) -> reale RA/DEC (J2000).
+    Gemeinsame Auflösung für /target und /center."""
+    if name:
+        try:
+            return resolve_target(name)
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"Zielobjekt '{name}' nicht auflösbar: {exc}") from exc
+    return ra_hours, dec_deg
+
+
+def _wrapped_ra_delta_hours(target_ra_hours: float, current_ra_hours: float) -> float:
+    """Kürzester Weg von current nach target auf dem 24h-Ring, in (-12, 12]."""
+    return (target_ra_hours - current_ra_hours + 12.0) % 24.0 - 12.0
+
+
+def _angular_separation_arcsec(ra1_hours: float, dec1_deg: float, ra2_hours: float, dec2_deg: float) -> float:
+    """Echter Winkelabstand zweier RA/DEC-Positionen (Großkreis, nicht die
+    naive Differenz - RA-Grad schrumpfen mit cos(DEC), das muss korrekt mit
+    rein). astropy übernimmt das."""
+    c1 = SkyCoord(ra=ra1_hours * u.hourangle, dec=dec1_deg * u.deg)
+    c2 = SkyCoord(ra=ra2_hours * u.hourangle, dec=dec2_deg * u.deg)
+    return float(c1.separation(c2).arcsec)
+
+
+def _wait_for_settle(
+    mount: Exos2Mount, timeout_s: float = 20.0, poll_interval_s: float = 1.0, stable_reads_required: int = 2
+) -> None:
+    """Wartet, bis die von der Montierung gemeldete Position sich über
+    mehrere aufeinanderfolgende Abfragen nicht mehr ändert (oder bis zum
+    Timeout) - bevor wir nach einer Korrekturbewegung ein neues Bild
+    aufnehmen. Ohne das würde ein Solve mitten in der Bewegung ausgelöst
+    (Bewegungsunschärfe -> Solve schlägt fehl oder liefert Unsinn), analog
+    zum DATE-OBS-Timing-Bug bei der Kalibrierung.
+
+    Best-effort: kein Fehler bei Timeout, nur eine Log-Warnung - lieber mit
+    einem eventuell noch leicht unscharfen Bild weitermachen (der nächste
+    Solve schlägt dann halt fehl und wird als solcher behandelt) als den
+    ganzen Zentrier-Vorgang daran scheitern zu lassen."""
+    last: tuple[float, float] | None = None
+    stable_count = 0
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        time.sleep(poll_interval_s)
+        ra, dec = mount.get_position()
+        if ra is None or dec is None:
+            continue
+        if last is not None and abs(ra - last[0]) < 0.001 and abs(dec - last[1]) < 0.001:
+            stable_count += 1
+            if stable_count >= stable_reads_required:
+                return
+        else:
+            stable_count = 0
+        last = (ra, dec)
+    logger.warning(
+        "Montierung nach Korrekturbewegung nicht als eingeschwungen erkannt (Timeout %.0fs) - fahre trotzdem fort.",
+        timeout_s,
+    )
+
+
 @router.post("/target", response_model=GotoTargetResult)
 def goto_target(body: GotoTargetRequest, mount: Exos2Mount = Depends(get_mount)):
     if not mount.is_connected:
         raise HTTPException(status_code=409, detail="Montierung nicht verbunden")
 
-    if body.name:
-        try:
-            ra_hours, dec_deg = resolve_target(body.name)
-        except Exception as exc:
-            raise HTTPException(
-                status_code=422, detail=f"Zielobjekt '{body.name}' nicht auflösbar: {exc}"
-            ) from exc
-    else:
-        ra_hours, dec_deg = body.ra_hours, body.dec_deg
+    ra_hours, dec_deg = _resolve_target_radec(body.name, body.ra_hours, body.dec_deg)
 
     model = _load_calibration()
     location = location_from_config(get_config().site)
@@ -105,4 +187,91 @@ def goto_target(body: GotoTargetRequest, mount: Exos2Mount = Depends(get_mount))
         scope_dec_deg=scope_dec,
         calibration_fitted_at_utc=model.fitted_at_utc,
         calibration_rms_arcsec=model.rms_error_deg * 3600.0,
+    )
+
+
+@router.post("/center", response_model=GotoCenterResult)
+def goto_center(
+    body: GotoCenterRequest,
+    mount: Exos2Mount = Depends(get_mount),
+    cam: AsiCamera = Depends(get_camera),
+):
+    if not mount.is_connected:
+        raise HTTPException(status_code=409, detail="Montierung nicht verbunden")
+    if not cam.is_connected:
+        raise HTTPException(status_code=409, detail="Kamera nicht verbunden")
+
+    ra_hours, dec_deg = _resolve_target_radec(body.name, body.ra_hours, body.dec_deg)
+
+    steps: list[CenteringStepInfo] = []
+    for iteration in range(1, body.max_iterations + 1):
+        capture_id = _do_capture(cam, mount)
+        solve_result = _do_solve(capture_id)
+
+        if not solve_result.success:
+            message = f"Solve fehlgeschlagen bei Iteration {iteration}: {solve_result.message}"
+            if steps:
+                # Wir haben schon mindestens einen erfolgreichen Korrekturschritt
+                # gemacht - besser als nichts, also als (nicht konvergiertes)
+                # Teilergebnis zurückgeben statt hart zu scheitern.
+                logger.warning(message)
+                return GotoCenterResult(
+                    target_name=body.name, real_ra_hours=ra_hours, real_dec_deg=dec_deg,
+                    converged=False, final_residual_arcsec=steps[-1].residual_arcsec,
+                    steps=steps, message=message,
+                )
+            raise HTTPException(status_code=422, detail=message)
+
+        residual_arcsec = _angular_separation_arcsec(
+            ra_hours, dec_deg, solve_result.ra_hours, solve_result.dec_deg
+        )
+
+        if residual_arcsec <= body.tolerance_arcsec:
+            steps.append(
+                CenteringStepInfo(
+                    iteration=iteration, capture_id=capture_id,
+                    solved_ra_hours=solve_result.ra_hours, solved_dec_deg=solve_result.dec_deg,
+                    residual_arcsec=residual_arcsec, applied_dra_deg=0.0, applied_ddec_deg=0.0,
+                )
+            )
+            logger.info("Feinzentrieren konvergiert nach %d Iteration(en), Restfehler %.1f\"", iteration, residual_arcsec)
+            return GotoCenterResult(
+                target_name=body.name, real_ra_hours=ra_hours, real_dec_deg=dec_deg,
+                converged=True, final_residual_arcsec=residual_arcsec, steps=steps,
+                message=f"Konvergiert nach {iteration} Iteration(en).",
+            )
+
+        # Restfehler direkt als Teleskop-RA/DEC-Delta anfahren (kein Umweg
+        # über das Kalibriermodell - siehe Moduldoc oben). RA-Delta über den
+        # 24h-Ring kürzest umgerechnet, DEC-Delta direkt.
+        dra_deg = _wrapped_ra_delta_hours(ra_hours, solve_result.ra_hours) * 15.0
+        ddec_deg = dec_deg - solve_result.dec_deg
+
+        steps.append(
+            CenteringStepInfo(
+                iteration=iteration, capture_id=capture_id,
+                solved_ra_hours=solve_result.ra_hours, solved_dec_deg=solve_result.dec_deg,
+                residual_arcsec=residual_arcsec, applied_dra_deg=dra_deg, applied_ddec_deg=ddec_deg,
+            )
+        )
+
+        _, _, ra_new, _ = mount.move_relative(dra_deg, ddec_deg)
+        if ra_new is None:
+            message = f"Korrekturbewegung bei Iteration {iteration} fehlgeschlagen (ungültige Zielposition oder Montierungsposition unbekannt)."
+            logger.warning(message)
+            return GotoCenterResult(
+                target_name=body.name, real_ra_hours=ra_hours, real_dec_deg=dec_deg,
+                converged=False, final_residual_arcsec=residual_arcsec, steps=steps, message=message,
+            )
+
+        _wait_for_settle(mount)
+
+    logger.info(
+        "Feinzentrieren nach %d Iterationen nicht konvergiert, letzter Restfehler %.1f\"",
+        body.max_iterations, steps[-1].residual_arcsec,
+    )
+    return GotoCenterResult(
+        target_name=body.name, real_ra_hours=ra_hours, real_dec_deg=dec_deg,
+        converged=False, final_residual_arcsec=steps[-1].residual_arcsec, steps=steps,
+        message=f"Nicht konvergiert nach {body.max_iterations} Iteration(en) (Toleranz {body.tolerance_arcsec}\").",
     )

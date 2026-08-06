@@ -147,11 +147,27 @@
       Teleskop-Koordinaten gegen den gültigen Bereich der Montierung.
       Web-Interface: neue Sektion "RoboScope-GoTo" (Zielname eingeben,
       "Ziel anfahren"-Button, Anzeige realer + angefahrener Koordinaten).
+- [x] Verifikation/Feinzentrieren nach GoTo per erneutem Plate-Solve -
+      `POST /api/goto/center`: nimmt auf, löst, fährt den gemessenen
+      Restfehler direkt als Teleskop-RA/DEC-Delta an (kein Umweg über das
+      Kalibriermodell), wiederholt bis Toleranz oder max_iterations.
+      Hintergrund: Feldtest zeigte einen systematischen Restfehler bei M51,
+      der auch mit vielen zusätzlichen Kalibrierpunkten nicht kleiner wurde
+      - Verdacht auf mechanischen Schrittverlust (Balance) statt
+      Kalibrierungsfehler, siehe Chat vom 2026-08-07. Da so ein Fehler die
+      Teleskop-RA/DEC selbst verfälscht, kann ihn kein Rotationsmodell
+      reparieren - die empirische Delta-Korrektur schon, weil sie das
+      tatsächliche Solve-Ergebnis nutzt statt eines Modells davon.
+      Web-Interface: "Feinzentrieren"-Button neben "Ziel anfahren", zeigt
+      Konvergenz + Restfehler pro Versuch.
 - [ ] Nachführung (aktuell nur einmaliges Anfahren, kein Tracking-Ausgleich
       über die Zeit)
 - [ ] Periodische Korrektur / Re-Kalibrierung, da Teleskop-RA/DEC durch
       Einnordungsfehler zeitlich nicht konstant zur realen RA/DEC ist
-- [ ] Optional: Verifikation nach GoTo per erneutem Plate-Solve (Ziel im Feld?)
+- [ ] Mechanische Ursache des im Feldtest beobachteten Restfehlers klären
+      (Balance-Check in RA/DEC, ggf. Backlash-Kompensation der Handbox
+      justieren) - Feinzentrieren behebt nur das Symptom pro GoTo, nicht
+      die Ursache
 
 ## Phase 6 – Web-Interface
 - [x] Grundgerüst: FastAPI liefert `frontend/index.html` unter `/` mit aus,

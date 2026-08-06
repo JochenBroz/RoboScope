@@ -119,3 +119,45 @@ class GotoTargetResult(BaseModel):
     scope_dec_deg: float
     calibration_fitted_at_utc: str
     calibration_rms_arcsec: float
+
+
+class GotoCenterRequest(BaseModel):
+    """Wie GotoTargetRequest, aber für POST /api/goto/center (Feinzentrieren,
+    siehe api/goto.py-Moduldoc): iteratives Solve-und-Nachjustieren, das den
+    Restfehler nach einem (groben) GoTo direkt per Delta-RA/DEC ausgleicht -
+    unabhängig vom Kalibriermodell, rein empirisch aus dem Plate-Solve-
+    Ergebnis."""
+
+    name: str | None = None
+    ra_hours: float | None = None
+    dec_deg: float | None = None
+    max_iterations: int = 3
+    tolerance_arcsec: float = 90.0
+
+    @model_validator(mode="after")
+    def _exactly_one_target_spec(self) -> "GotoCenterRequest":
+        has_name = bool(self.name and self.name.strip())
+        has_coords = self.ra_hours is not None and self.dec_deg is not None
+        if has_name == has_coords:
+            raise ValueError("Entweder 'name' ODER 'ra_hours' + 'dec_deg' angeben (nicht beides, nicht keins).")
+        return self
+
+
+class CenteringStepInfo(BaseModel):
+    iteration: int
+    capture_id: str
+    solved_ra_hours: float
+    solved_dec_deg: float
+    residual_arcsec: float
+    applied_dra_deg: float
+    applied_ddec_deg: float
+
+
+class GotoCenterResult(BaseModel):
+    target_name: str | None = None
+    real_ra_hours: float
+    real_dec_deg: float
+    converged: bool
+    final_residual_arcsec: float | None = None
+    steps: list[CenteringStepInfo] = []
+    message: str = ""

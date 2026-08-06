@@ -12,10 +12,12 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.app.api.camera import get_camera
 from backend.app.api.mount import get_mount
 from backend.app.calibration.roboscope import CalibrationModel
 from backend.app.main import app
 
+from .test_camera_api import FakeAsiCamera
 from .test_mount_api import FakeExos2Mount
 
 
@@ -125,3 +127,213 @@ def test_goto_target_requires_exactly_one_spec(client, fake_mount, calibrated):
     assert resp.status_code == 422
     resp2 = client.post("/api/goto/target", json={"name": "Deneb", "ra_hours": 1.0, "dec_deg": 1.0})
     assert resp2.status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# POST /api/goto/center (Feinzentrieren / Delta-Nudge) - siehe Moduldoc in
+# api/goto.py für den Hintergrund (mechanischer Schrittverlust im Feldtest,
+# Kalibriermodell kann das nicht reparieren, empirische Korrektur stattdessen).
+# Braucht KEIN Kalibriermodell (arbeitet rein über Solve-Restfehler direkt
+# als Teleskop-RA/DEC-Delta) - deshalb hier keine `calibrated`-Fixture nötig.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def captures_dir(tmp_path, monkeypatch):
+    import backend.app.api.camera as camera_module
+
+    monkeypatch.setattr(camera_module, "CAPTURES_DIR", tmp_path)
+    return tmp_path
+
+
+@pytest.fixture
+def fake_camera(captures_dir):
+    fake = FakeAsiCamera()
+    fake.connect()
+    app.dependency_overrides[get_camera] = lambda: fake
+    yield fake
+    app.dependency_overrides.pop(get_camera, None)
+
+
+@pytest.fixture(autouse=True)
+def no_settle_wait(monkeypatch):
+    # _wait_for_settle pollt mit echten time.sleep()-Aufrufen, bis die
+    # Montierungsposition sich stabilisiert - in Tests mit der synchronen
+    # FakeExos2Mount (Position ist sofort nach move_relative() "eingeschwungen")
+    # bräuchte das trotzdem 2 reale Sekunden pro Iteration. Für die anderen
+    # (nicht /center betreffenden) Tests in dieser Datei ist dieser Patch
+    # wirkungslos, da _wait_for_settle dort gar nicht aufgerufen wird.
+    import backend.app.api.goto as goto_module
+
+    monkeypatch.setattr(goto_module, "_wait_for_settle", lambda mount, **kw: None)
+
+
+def _solve_ok(ra_hours: float, dec_deg: float):
+    from backend.app.platesolve.astap import SolveResult
+
+    return SolveResult(
+        success=True, ra_hours=ra_hours, dec_deg=dec_deg, rotation_deg=0.0,
+        pixel_scale_arcsec=1.8, message="gelöst",
+    )
+
+
+def test_goto_center_without_mount_connection_fails(client, fake_camera):
+    resp = client.post("/api/goto/center", json={"ra_hours": 5.0, "dec_deg": 30.0})
+    assert resp.status_code == 409
+
+
+def test_goto_center_without_camera_connection_fails(client, fake_mount):
+    resp = client.post("/api/goto/center", json={"ra_hours": 5.0, "dec_deg": 30.0})
+    assert resp.status_code == 409
+
+
+def test_goto_center_converges_immediately_when_already_close(client, fake_mount, fake_camera, monkeypatch):
+    import backend.app.api.camera as camera_module
+
+    # Solve trifft direkt auf das Ziel (kein Restfehler) -> muss ohne
+    # Korrekturbewegung als "konvergiert" mit genau einem Schritt zurückkommen.
+    monkeypatch.setattr(camera_module.astap, "solve", lambda *a, **kw: _solve_ok(5.0, 30.0))
+
+    resp = client.post("/api/goto/center", json={"ra_hours": 5.0, "dec_deg": 30.0})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["converged"] is True
+    assert len(body["steps"]) == 1
+    assert body["steps"][0]["applied_dra_deg"] == pytest.approx(0.0)
+    assert body["final_residual_arcsec"] < 90.0
+
+
+def test_goto_center_converges_after_two_iterations(client, fake_mount, fake_camera, monkeypatch):
+    import backend.app.api.camera as camera_module
+
+    # Montierung "glaubt" (z. B. nach einem vorherigen groben GoTo), sie
+    # stünde exakt auf dem Ziel - tatsächlich zeigt der erste Solve aber
+    # einen Restfehler (0.1h RA, 0.5° DEC), genau das Szenario aus dem
+    # Feldtest (gemeldete Teleskop-Position != tatsächliche Himmelsposition).
+    fake_mount._ra, fake_mount._dec = 5.0, 30.0
+    calls = iter([_solve_ok(5.1, 30.5), _solve_ok(5.0, 30.0)])
+    monkeypatch.setattr(camera_module.astap, "solve", lambda *a, **kw: next(calls))
+
+    resp = client.post("/api/goto/center", json={"ra_hours": 5.0, "dec_deg": 30.0})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["converged"] is True
+    assert len(body["steps"]) == 2
+    # Erster Schritt: Korrektur wurde tatsächlich in Richtung Ziel angewendet.
+    assert body["steps"][0]["applied_dra_deg"] == pytest.approx(-1.5, abs=0.01)  # -0.1h * 15
+    assert body["steps"][0]["applied_ddec_deg"] == pytest.approx(-0.5, abs=0.01)
+    assert body["steps"][1]["applied_dra_deg"] == pytest.approx(0.0)
+    # Und die Fake-Montierung wurde tatsächlich entsprechend nachgeführt.
+    assert fake_mount._ra == pytest.approx(4.9, abs=1e-6)
+    assert fake_mount._dec == pytest.approx(29.5, abs=1e-6)
+
+
+def test_goto_center_gives_up_after_max_iterations(client, fake_mount, fake_camera, monkeypatch):
+    import backend.app.api.camera as camera_module
+
+    # Solve liegt immer 1° DEC daneben -> konvergiert nie (Toleranz ist in
+    # Bogensekunden, 1° ist immer drüber).
+    monkeypatch.setattr(camera_module.astap, "solve", lambda *a, **kw: _solve_ok(5.0, 29.0))
+
+    resp = client.post("/api/goto/center", json={"ra_hours": 5.0, "dec_deg": 30.0, "max_iterations": 2})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["converged"] is False
+    assert len(body["steps"]) == 2
+    assert "Nicht konvergiert" in body["message"]
+
+
+def test_goto_center_solve_failure_on_first_iteration_raises_422(client, fake_mount, fake_camera, monkeypatch):
+    import backend.app.api.camera as camera_module
+    from backend.app.platesolve.astap import SolveResult
+
+    monkeypatch.setattr(
+        camera_module.astap, "solve", lambda *a, **kw: SolveResult(success=False, message="keine Lösung")
+    )
+
+    resp = client.post("/api/goto/center", json={"ra_hours": 5.0, "dec_deg": 30.0})
+    assert resp.status_code == 422
+
+
+def test_goto_center_solve_failure_after_partial_progress_returns_200(client, fake_mount, fake_camera, monkeypatch):
+    import backend.app.api.camera as camera_module
+    from backend.app.platesolve.astap import SolveResult
+
+    fake_mount._ra, fake_mount._dec = 5.0, 30.0
+    calls = iter([_solve_ok(5.1, 30.5), SolveResult(success=False, message="Wolken durchgezogen")])
+    monkeypatch.setattr(camera_module.astap, "solve", lambda *a, **kw: next(calls))
+
+    resp = client.post("/api/goto/center", json={"ra_hours": 5.0, "dec_deg": 30.0, "max_iterations": 3})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["converged"] is False
+    assert len(body["steps"]) == 1
+    assert "Solve fehlgeschlagen" in body["message"]
+
+
+def test_goto_center_by_name(client, fake_mount, fake_camera, monkeypatch):
+    import backend.app.api.camera as camera_module
+    import backend.app.api.goto as goto_module
+
+    monkeypatch.setattr(goto_module, "resolve_target", lambda name: (20.69, 45.28))
+    monkeypatch.setattr(camera_module.astap, "solve", lambda *a, **kw: _solve_ok(20.69, 45.28))
+
+    resp = client.post("/api/goto/center", json={"name": "Deneb"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["target_name"] == "Deneb"
+    assert body["converged"] is True
+
+
+def test_goto_center_requires_exactly_one_spec(client, fake_mount, fake_camera):
+    resp = client.post("/api/goto/center", json={})
+    assert resp.status_code == 422
+    resp2 = client.post("/api/goto/center", json={"name": "Deneb", "ra_hours": 1.0, "dec_deg": 1.0})
+    assert resp2.status_code == 422
+
+
+def test_wait_for_settle_returns_once_position_is_stable(monkeypatch):
+    # Eigener Test für die Stabilitätserkennung selbst (unabhängig vom
+    # autouse-Patch oben, der _wait_for_settle für die anderen Tests komplett
+    # abschaltet) - mit einer Positions-Sequenz, die erst wackelt und sich
+    # dann für zwei aufeinanderfolgende Abfragen nicht mehr ändert.
+    import backend.app.api.goto as goto_module
+
+    monkeypatch.setattr(goto_module.time, "sleep", lambda s: None)  # keine echten Wartezeiten im Test
+
+    positions = iter([(5.0, 30.0), (5.05, 30.0), (5.05, 30.0), (5.05, 30.0)])
+
+    class _FakeMount:
+        def get_position(self):
+            return next(positions)
+
+    goto_module._wait_for_settle(_FakeMount(), timeout_s=10.0, poll_interval_s=0.0, stable_reads_required=2)
+    # Kein Fehler/Hänger -> Funktion ist zurückgekehrt, sobald zwei gleiche
+    # Positionen in Folge gemeldet wurden (Iterator wird nicht komplett
+    # ausgeschöpft, was implizit den frühen Rücksprung bestätigt).
+
+
+def test_wait_for_settle_gives_up_after_timeout(monkeypatch):
+    import backend.app.api.goto as goto_module
+
+    monkeypatch.setattr(goto_module.time, "sleep", lambda s: None)
+
+    call_count = 0
+
+    def _fake_monotonic():
+        nonlocal call_count
+        call_count += 1
+        # Erster Aufruf setzt die Deadline, danach zaehlen wir "Zeit" hoch,
+        # bis wir das Timeout ueberschreiten - simuliert Zeitablauf ohne
+        # echte Wartezeit.
+        return call_count * 5.0
+
+    monkeypatch.setattr(goto_module.time, "monotonic", _fake_monotonic)
+
+    class _FakeMountNeverSettles:
+        def get_position(self):
+            return (5.0, 30.0 + call_count * 0.1)  # Position ändert sich immer weiter
+
+    # Darf nicht hängen bzw. eine Exception werfen - nur eine Log-Warnung
+    # und normale Rückkehr, siehe Docstring von _wait_for_settle.
+    goto_module._wait_for_settle(_FakeMountNeverSettles(), timeout_s=10.0, poll_interval_s=1.0)
