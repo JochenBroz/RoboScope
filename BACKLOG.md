@@ -8,12 +8,18 @@
 - [ ] Python-Environment (uv/venv) aufsetzen, Basis-Dependencies installieren
 
 ## Phase 1 – Kamerasteuerung (Standard-Funktionen)
-- [ ] Kamera verbinden/trennen (ASI178MM, austauschbar über Konfiguration)
-- [ ] Gain einstellen
-- [ ] Belichtungszeit einstellen
-- [ ] Einzelbild aufnehmen
-- [ ] Live-Vorschau im Web-Interface (Preview, z. B. als JPEG/PNG-Stretch)
-- [ ] Aufnahme als FITS (RAW) downloadbar machen
+- [x] Kamera verbinden/trennen (`POST /api/camera/connect|disconnect`)
+- [x] Gain einstellen (`POST /api/camera/settings`)
+- [x] Belichtungszeit einstellen (`POST /api/camera/settings`)
+- [x] Einzelbild aufnehmen (`POST /api/camera/capture`)
+- [x] Vorschau anzeigen (`GET /api/camera/captures/{id}/preview`, Perzentil-Stretch aus FITS)
+- [x] Aufnahme als FITS (RAW) downloadbar machen (`GET /api/camera/captures/{id}/fits`)
+- [x] Liste bisheriger Aufnahmen (`GET /api/camera/captures`)
+- [ ] Echte Live-Vorschau (kontinuierlicher Stream, z. B. MJPEG wie im alten
+      `asi_server.py` `/asi/seek`) – bisher nur Einzelbild-Vorschau nach
+      Aufnahme
+- [ ] Noch nicht mit echter Hardware getestet (Tests laufen bisher nur gegen
+      eine Fake-Kamera, siehe backend/tests/test_camera_api.py)
 
 ## Phase 2 – Montierungssteuerung (Basis)
 - [ ] Verbindung zur EXOS II per USB (aus Exos2-Repo übernehmen)

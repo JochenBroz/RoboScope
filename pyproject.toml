@@ -13,6 +13,7 @@ dependencies = [
     "numpy>=1.26",
     "pyyaml>=6.0",
     "zwoasi>=0.1.2",
+    "pillow>=10.0",
     "astropy-healpix; python_version>='3.10'",
 ]
 
