@@ -235,6 +235,7 @@
         <tr><td colspan="5" class="muted">noch keine Aufnahmen</td></tr>
       </tbody>
     </table>
+    <div id="solve-result" class="hint" style="margin-top:10px;">Noch kein Plate-Solving durchgeführt.</div>
   </section>
 
   <div id="log"></div>
@@ -474,12 +475,34 @@ async function loadCaptures() {
         <td>
           <button onclick="showPreview('${c.id}')">Anzeigen</button>
           <a href="${API}/captures/${c.id}/fits" style="color:var(--red-dim)">FITS</a>
+          <button onclick="solveCapture('${c.id}')" title="Plate-Solving">Solve</button>
           <button onclick="deleteCapture('${c.id}')" title="Löschen">&#10005;</button>
         </td>`;
       body.appendChild(tr);
     }
   } catch (e) {
     log("Fehler beim Laden der Aufnahmen: " + e.message, true);
+  }
+}
+
+async function solveCapture(id) {
+  const el = document.getElementById("solve-result");
+  el.textContent = "Löse " + id + " (ASTAP)... kann bis zu einer Minute dauern.";
+  try {
+    const r = await api("/captures/" + id + "/solve", { method: "POST" });
+    if (r.success) {
+      el.innerHTML =
+        "Plate-Solve " + id + ": RA " + r.ra_hours.toFixed(4) + "h &nbsp; DEC " + r.dec_deg.toFixed(3) +
+        "° &nbsp; Rotation " + r.rotation_deg.toFixed(2) + "° &nbsp; Pixelskala " +
+        r.pixel_scale_arcsec.toFixed(2) + '"/px';
+      log("Plate-Solve erfolgreich: " + id);
+    } else {
+      el.textContent = "Plate-Solve " + id + " fehlgeschlagen: " + r.message;
+      log("Plate-Solve fehlgeschlagen: " + r.message, true);
+    }
+  } catch (e) {
+    el.textContent = "Plate-Solve " + id + " fehlgeschlagen.";
+    log("Plate-Solve fehlgeschlagen: " + e.message, true);
   }
 }
 

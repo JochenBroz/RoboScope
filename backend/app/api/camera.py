@@ -14,6 +14,7 @@ für schnelles Fokussieren empfiehlt sich eine kurze Belichtungszeit
 from __future__ import annotations
 
 import logging
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -22,9 +23,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from backend.app import imaging
-from backend.app.config import CAPTURES_DIR
+from backend.app.config import CAPTURES_DIR, get_config
 from backend.app.drivers.camera_asi import AsiCamera
-from backend.app.models.schemas import CameraSettingsRequest, CameraStatus, CaptureInfo
+from backend.app.models.schemas import CameraSettingsRequest, CameraStatus, CaptureInfo, PlateSolveResult
+from backend.app.platesolve import astap
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -129,6 +131,31 @@ def download_fits(capture_id: str):
     if not path.exists():
         raise HTTPException(status_code=404, detail="Aufnahme nicht gefunden")
     return FileResponse(path, media_type="application/fits", filename=f"{capture_id}.fits")
+
+
+@router.post("/captures/{capture_id}/solve", response_model=PlateSolveResult)
+def solve_capture(capture_id: str):
+    """Plate-Solving einer bestehenden Aufnahme via ASTAP (lokal, kein
+    Internetzugang nötig - im Gegensatz zu astro.catalog.resolve_target()).
+
+    Liefert bei Erfolg die reale Himmelsposition (RA/DEC, J2000) der
+    Bildmitte sowie Feldrotation und Pixelskala. Das ist der erste Baustein
+    der RoboScope-Kalibrierung (Phase 4): erst wenn wir zu einer bekannten
+    Teleskop-RA/DEC-Stellung die reale Himmelsposition kennen, können wir
+    daraus die tatsächliche Achsausrichtung der Montierung bestimmen.
+    """
+    path = _capture_path(capture_id)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Aufnahme nicht gefunden")
+    cfg = get_config()
+    fov_deg = astap.fov_from_profile(cfg.active)
+    result = astap.solve(
+        str(path),
+        executable=cfg.platesolve.executable,
+        search_radius_deg=cfg.platesolve.search_radius_deg,
+        fov_deg=fov_deg,
+    )
+    return PlateSolveResult(**asdict(result))
 
 
 @router.get("/captures/{capture_id}/preview")

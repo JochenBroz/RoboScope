@@ -25,6 +25,15 @@ class CaptureInfo(BaseModel):
     height: int
 
 
+class PlateSolveResult(BaseModel):
+    success: bool
+    ra_hours: float | None = None
+    dec_deg: float | None = None
+    rotation_deg: float | None = None
+    pixel_scale_arcsec: float | None = None
+    message: str = ""
+
+
 class MountStatus(BaseModel):
     connected: bool
     ra_hours: float | None = None

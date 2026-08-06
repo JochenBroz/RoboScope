@@ -60,6 +60,13 @@ class Profile(BaseModel):
 class PlatesolveConfig(BaseModel):
     engine: str = "astap"
     executable: str = "astap"
+    # Suchradius für ASTAPs Spiralsuche um die (unbekannte) Zielposition -
+    # ohne RA/DEC-Hinweis (siehe astap.py: wir kennen die reale Himmels-
+    # position ja gerade noch nicht, das soll das Solving erst liefern)
+    # muss das weit genug sein, um blind zu finden. 60° ist ein Kompromiss
+    # zwischen Trefferwahrscheinlichkeit und Dauer; bei Bedarf hochsetzen
+    # (bis 180° = ganzer Himmel, laut ASTAP-Doku ca. 380s Suchdauer).
+    search_radius_deg: float = 60.0
 
 
 class AppConfig(BaseModel):

@@ -45,6 +45,11 @@ profiles:
 
 platesolve:
   engine: astap
-  # Pfad zur ASTAP-Installation, ggf. anpassen
-  executable: /usr/local/bin/astap
-  # Downsample/Suchradius-Defaults können hier später ergänzt werden
+  # Pfad zur astap_cli-Installation, ggf. anpassen (macOS z. B.
+  # /Applications/astap.app/Contents/MacOS/astap_cli, Linux/Pi oft
+  # /opt/astap/astap_cli oder /usr/bin/astap_cli). Zusätzlich zum Programm
+  # selbst muss mindestens eine Sterndatenbank installiert sein (für unser
+  # 70/420 ED + ASI178MM z. B. "G17" oder "D50", siehe www.hnsky.org/astap.htm).
+  executable: /usr/local/bin/astap_cli
+  # Suchradius in Grad für die Blind-Solve-Suche (siehe astap.py)
+  search_radius_deg: 60.0

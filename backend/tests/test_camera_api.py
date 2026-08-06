@@ -153,6 +153,54 @@ def test_delete_unknown_capture_returns_404(client, fake_camera):
     assert resp.status_code == 404
 
 
+def test_solve_capture(client, fake_camera, monkeypatch):
+    import backend.app.api.camera as camera_module
+    from backend.app.platesolve.astap import SolveResult
+
+    client.post("/api/camera/connect")
+    capture_id = client.post("/api/camera/capture").json()["id"]
+
+    monkeypatch.setattr(
+        camera_module.astap,
+        "solve",
+        lambda *a, **kw: SolveResult(
+            success=True, ra_hours=5.575, dec_deg=-5.39, rotation_deg=1.5, pixel_scale_arcsec=1.8, message="gelöst"
+        ),
+    )
+
+    resp = client.post(f"/api/camera/captures/{capture_id}/solve")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["success"] is True
+    assert body["ra_hours"] == pytest.approx(5.575)
+    assert body["dec_deg"] == pytest.approx(-5.39)
+
+
+def test_solve_capture_failure_is_reported_not_raised(client, fake_camera, monkeypatch):
+    import backend.app.api.camera as camera_module
+    from backend.app.platesolve.astap import SolveResult
+
+    client.post("/api/camera/connect")
+    capture_id = client.post("/api/camera/capture").json()["id"]
+
+    monkeypatch.setattr(
+        camera_module.astap,
+        "solve",
+        lambda *a, **kw: SolveResult(success=False, message="keine Lösung gefunden"),
+    )
+
+    resp = client.post(f"/api/camera/captures/{capture_id}/solve")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["success"] is False
+    assert body["ra_hours"] is None
+
+
+def test_solve_unknown_capture_returns_404(client, fake_camera):
+    resp = client.post("/api/camera/captures/does-not-exist/solve")
+    assert resp.status_code == 404
+
+
 def test_live_view_without_connection_fails(client, fake_camera):
     resp = client.get("/api/camera/live")
     assert resp.status_code == 409

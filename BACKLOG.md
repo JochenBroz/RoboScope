@@ -49,8 +49,26 @@
       diesen Cache. Noch nicht erneut mit echter Hardware verifiziert.
 
 ## Phase 3 – Plate-Solving
-- [ ] ASTAP lokal einbinden (Aufruf, Parsing der Lösung: RA/DEC, Rotation, Scale)
-- [ ] Testaufnahme → Plate-Solve → Ergebnis im Web-Interface anzeigen
+- [x] ASTAP lokal einbinden (`backend/app/platesolve/astap.py`, ruft
+      `astap_cli -f ... -r ... -fov ... -update` auf, liest Lösung aus dem
+      von ASTAP aktualisierten FITS-Header: PLTSOLVD/CRVAL1/CRVAL2/CROTA2/
+      CDELT1/2 - Standard-WCS-Schlüssel statt der undokumentierten .ini-Datei.
+      Arbeitet auf einer temporären Kopie, Original-Aufnahme bleibt
+      unverändert. Bildfeld (-fov) wird aus Brennweite + Sensorgröße des
+      aktiven Profils berechnet (`fov_from_profile()`), da unsere FITS-
+      Header keine FOCALLEN/XPIXSZ-Angaben enthalten. RA/DEC-Suchhinweise
+      (-ra/-spd) bewusst nicht gesetzt: die reale Himmelsposition ist ja
+      gerade das, was erst noch bestimmt werden soll (blinde Spiralsuche
+      innerhalb `platesolve.search_radius_deg`, Default 60°).
+- [x] Testaufnahme → Plate-Solve → Ergebnis im Web-Interface anzeigen
+      (`POST /api/camera/captures/{id}/solve`, "Solve"-Button in der
+      Aufnahmenliste, Ergebnis-Panel darunter zeigt RA/DEC/Rotation/
+      Pixelskala oder die Fehlermeldung)
+- [ ] Mit echter Hardware/ASTAP-Installation getestet – noch offen: astap_cli
+      lokal installieren (siehe config/telescopes.example.yaml, Pfad in
+      `platesolve.executable` eintragen) + Sterndatenbank (z. B. G17 oder D50
+      für unser 70/420 ED, siehe www.hnsky.org/astap.htm), dann mit einer
+      echten Aufnahme durchtesten
 
 ## Phase 4 – RoboScope-Kalibrierung (Kernfeature)
 - [ ] Koordinatentransformationen: Alt/Az ⟷ RA/DEC für Standort + Zeitpunkt
