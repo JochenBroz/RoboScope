@@ -274,12 +274,25 @@
       östlich der wahren Nordrichtung.</div>
   </section>
 
+  <section>
+    <h2>RoboScope-GoTo</h2>
+    <div class="row">
+      <input id="goto-name" type="text" placeholder="Zielobjekt (z. B. Deneb, M31)" />
+      <button id="btn-goto" class="primary" onclick="runGoto()">Ziel anfahren</button>
+    </div>
+    <div id="goto-result" class="hint">Noch kein Ziel angefahren.</div>
+    <div class="hint">Nutzt die zuletzt berechnete RoboScope-Kalibrierung, um die reale
+      Himmelsposition in Teleskop-RA/DEC umzurechnen, und fährt sie an. Ohne Kalibrierung
+      wird abgelehnt. Namensauflösung braucht Internet (Sesame).</div>
+  </section>
+
   <div id="log"></div>
 
 <script>
 const API = "/api/camera";
 const MOUNT_API = "/api/mount";
 const CALIB_API = "/api/calibration";
+const GOTO_API = "/api/goto";
 
 function log(msg, isError) {
   const el = document.getElementById("log");
@@ -308,6 +321,10 @@ function mountApi(path, options) {
 
 function calibApi(path, options) {
   return apiCall(CALIB_API, path, options);
+}
+
+function gotoApi(path, options) {
+  return apiCall(GOTO_API, path, options);
 }
 
 function jsonPost(body) {
@@ -576,11 +593,28 @@ async function refreshCalibrationSamples() {
 
 function showCalibrationResult(r) {
   const el = document.getElementById("calib-result");
-  el.innerHTML =
+  let html =
     r.n_samples + " Punkte &middot; Polfehler: Höhe " + r.pole_error_alt_deg.toFixed(3) +
     "°, Azimut " + r.pole_error_az_deg.toFixed(3) + "° &middot; RA-Nullpunkt-Offset " +
     r.ra_offset_hours.toFixed(4) + "h &middot; RMS-Abweichung " +
     (r.rms_error_deg * 3600).toFixed(1) + '" &middot; berechnet ' + formatTime(r.fitted_at_utc);
+
+  if (r.sample_capture_ids && r.sample_capture_ids.length) {
+    // Pro Punkt einzeln zeigen, absteigend nach Abweichung sortiert - hilft
+    // zu unterscheiden, ob EIN Ausreißer die RMS hochzieht (z. B. Aufnahme
+    // während die Montierung noch nicht eingeschwungen war) oder ob alle
+    // Punkte ähnlich groß abweichen (spricht für reale mechanische Grenzen
+    // der Montierung, die ein einzelnes starres Rotationsmodell nicht mehr
+    // auffangen kann).
+    const rows = r.sample_capture_ids
+      .map((id, i) => [id, r.sample_residuals_arcsec[i]])
+      .sort((a, b) => b[1] - a[1]);
+    html +=
+      '<br><br><table><thead><tr><th>Aufnahme</th><th>Abweichung</th></tr></thead><tbody>' +
+      rows.map(([id, res]) => `<tr><td>${id}</td><td>${res.toFixed(1)}"</td></tr>`).join("") +
+      '</tbody></table>';
+  }
+  el.innerHTML = html;
 }
 
 async function loadCalibrationResult() {
@@ -602,6 +636,32 @@ async function runCalibration() {
     log("Kalibrierung fehlgeschlagen: " + e.message, true);
   } finally {
     await refreshCalibrationSamples();
+  }
+}
+
+async function runGoto() {
+  const name = document.getElementById("goto-name").value.trim();
+  const el = document.getElementById("goto-result");
+  if (!name) {
+    log("Bitte Zielobjekt eingeben.", true);
+    return;
+  }
+  const btn = document.getElementById("btn-goto");
+  btn.disabled = true;
+  el.textContent = "Fahre " + name + " an...";
+  try {
+    const r = await gotoApi("/target", jsonPost({ name }));
+    el.innerHTML =
+      "Ziel " + (r.target_name || "") + ": reale RA/DEC " + r.real_ra_hours.toFixed(4) + "h / " +
+      r.real_dec_deg.toFixed(3) + "° &middot; angefahrene Teleskop-RA/DEC " +
+      r.scope_ra_hours.toFixed(4) + "h / " + r.scope_dec_deg.toFixed(3) + "° &middot; Kalibrierung vom " +
+      formatTime(r.calibration_fitted_at_utc) + " (RMS " + r.calibration_rms_arcsec.toFixed(1) + '")';
+    log("GoTo " + name + " gestartet.");
+  } catch (e) {
+    el.textContent = "GoTo fehlgeschlagen.";
+    log("GoTo fehlgeschlagen: " + e.message, true);
+  } finally {
+    btn.disabled = false;
   }
 }
 

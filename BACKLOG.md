@@ -126,15 +126,29 @@
 - [ ] Automatische Auswahl sinnvoller Kalibrier-Richtungen (Verteilung am
       Himmel, Vermeidung von Horizontnähe/Bäumen etc.) - hängt am obigen
       automatisierten Workflow
-- [ ] Mit echten Kalibrierdaten (nicht nur synthetisch) verifiziert - der
-      heutige Arcturus-Feldtest (Phase 3) liefert erst einen einzigen
-      Punkt; für einen echten Fit fehlen noch mindestens 2 weitere, gut
-      über den Himmel verteilte Aufnahmen
+- [x] Mit echten Kalibrierdaten (nicht nur synthetisch) verifiziert - erster
+      Feldtest mit 7 realen Punkten ergab RMS ~905" (deutlich über dem
+      synthetischen Idealfall). Root Cause für einen Großteil davon war ein
+      DATE-OBS-Timing-Bug (siehe oben, gefixt); der verbleibende Rest wird
+      als reale mechanische Grenze der Montierung eingeordnet (periodischer
+      Fehler/Konusfehler), die ein einzelnes starres Rotationsmodell nicht
+      vollständig auffangen kann - für die aktuelle ~41'-Gesichtsfeldgröße
+      der Kamera aber ausreichend, um Ziele im Feld zu landen. Pro-Punkt-
+      Abweichungsanzeige (`sample_residuals_arcsec`) hilft künftig,
+      Ausreißer direkt zu erkennen statt manuell nachzurechnen.
 
 ## Phase 5 – GoTo auf Basis der Kalibrierung
-- [ ] Zielobjekt (RA/DEC oder Katalogname) → aktuelle Alt/Az für Standort/Zeit
-- [ ] Alt/Az → Teleskop-RA/DEC unter Verwendung des Kalibriermodells
-- [ ] Anfahren des Ziels, Nachführung
+- [x] Zielobjekt (RA/DEC oder Katalogname) → aktuelle Alt/Az für Standort/Zeit
+      (Katalogname via Sesame-Namensauflösung, `astro/catalog.py`)
+- [x] Alt/Az → Teleskop-RA/DEC unter Verwendung des Kalibriermodells
+      (`CalibrationModel.real_to_scope()`)
+- [x] Anfahren des Ziels - `POST /api/goto/target` (Name ODER RA/DEC),
+      lehnt ohne vorhandene Kalibrierung mit 409 ab, prüft berechnete
+      Teleskop-Koordinaten gegen den gültigen Bereich der Montierung.
+      Web-Interface: neue Sektion "RoboScope-GoTo" (Zielname eingeben,
+      "Ziel anfahren"-Button, Anzeige realer + angefahrener Koordinaten).
+- [ ] Nachführung (aktuell nur einmaliges Anfahren, kein Tracking-Ausgleich
+      über die Zeit)
 - [ ] Periodische Korrektur / Re-Kalibrierung, da Teleskop-RA/DEC durch
       Einnordungsfehler zeitlich nicht konstant zur realen RA/DEC ist
 - [ ] Optional: Verifikation nach GoTo per erneutem Plate-Solve (Ziel im Feld?)

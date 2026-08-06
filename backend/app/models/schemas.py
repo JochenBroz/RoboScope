@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 
 class CameraStatus(BaseModel):
@@ -71,6 +71,7 @@ class CalibrationResult(BaseModel):
     site_longitude_deg: float
     fitted_at_utc: str
     sample_capture_ids: list[str] = []
+    sample_residuals_arcsec: list[float] = []
 
 
 class MountStatus(BaseModel):
@@ -89,3 +90,32 @@ class MountGotoRequest(BaseModel):
 class MountMoveRequest(BaseModel):
     dra_deg: float
     ddec_deg: float
+
+
+class GotoTargetRequest(BaseModel):
+    # Entweder Katalogname (z. B. "Deneb", "M31" - Online-Namensauflösung via
+    # astro/catalog.py, braucht Internet) ODER direkte reale RA/DEC (J2000),
+    # nicht beides/keins.
+    name: str | None = None
+    ra_hours: float | None = None
+    dec_deg: float | None = None
+
+    @model_validator(mode="after")
+    def _exactly_one_target_spec(self) -> "GotoTargetRequest":
+        has_name = bool(self.name and self.name.strip())
+        has_coords = self.ra_hours is not None and self.dec_deg is not None
+        if has_name == has_coords:  # beide oder keins gesetzt
+            raise ValueError("Entweder 'name' ODER 'ra_hours' + 'dec_deg' angeben (nicht beides, nicht keins).")
+        return self
+
+
+class GotoTargetResult(BaseModel):
+    target_name: str | None = None
+    real_ra_hours: float
+    real_dec_deg: float
+    # Was der Montierung tatsächlich als Ziel geschickt wurde (nach
+    # Anwendung des inversen Kalibriermodells, siehe calibration/roboscope.py).
+    scope_ra_hours: float
+    scope_dec_deg: float
+    calibration_fitted_at_utc: str
+    calibration_rms_arcsec: float
