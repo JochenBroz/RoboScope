@@ -45,11 +45,16 @@ profiles:
 
 platesolve:
   engine: astap
-  # Pfad zur astap_cli-Installation, ggf. anpassen (macOS z. B.
-  # /Applications/astap.app/Contents/MacOS/astap_cli, Linux/Pi oft
-  # /opt/astap/astap_cli oder /usr/bin/astap_cli). Zusätzlich zum Programm
-  # selbst muss mindestens eine Sterndatenbank installiert sein (für unser
-  # 70/420 ED + ASI178MM z. B. "G17" oder "D50", siehe www.hnsky.org/astap.htm).
-  executable: /usr/local/bin/astap_cli
+  # Pfad zur astap_cli-Installation, ggf. anpassen.
+  # macOS (Standard nach Installation von astap.pkg / astap_M1.pkg):
+  #   /Applications/astap.app/Contents/MacOS/astap_cli
+  # Linux/Raspberry Pi (apt-Paket astap-cli, oder Installer von hnsky.org):
+  #   /opt/astap/astap_cli  oder  /usr/bin/astap_cli
+  # Zusätzlich zum Programm selbst muss eine Sterndatenbank installiert sein.
+  # Unser Bildfeld (70/420 ED + ASI178MM) liegt bei ca. 0.68° - dafür passt
+  # laut ASTAP-Doku D05/D20/D50/D80 (alle abgedeckt 6°>fov>0.15-0.6°,
+  # steigende Sterndichte/Downloadgröße). D50 ist ein guter Standard-
+  # Kompromiss, bei unzuverlässigem Solving auf D80 wechseln.
+  executable: /Applications/astap.app/Contents/MacOS/astap_cli
   # Suchradius in Grad für die Blind-Solve-Suche (siehe astap.py)
   search_radius_deg: 60.0
