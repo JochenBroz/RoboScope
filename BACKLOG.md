@@ -1,0 +1,65 @@
+# Backlog
+
+## Phase 0 – Projekt-Setup (aktuell)
+- [x] Arbeitsordner & Projektstruktur anlegen
+- [ ] Bestehendes Exos2-Repo (Montierung + ASI-Anbindung) einbinden
+- [ ] Python-Environment (uv/venv) aufsetzen, Basis-Dependencies installieren
+
+## Phase 1 – Kamerasteuerung (Standard-Funktionen)
+- [ ] Kamera verbinden/trennen (ASI178MM, austauschbar über Konfiguration)
+- [ ] Gain einstellen
+- [ ] Belichtungszeit einstellen
+- [ ] Einzelbild aufnehmen
+- [ ] Live-Vorschau im Web-Interface (Preview, z. B. als JPEG/PNG-Stretch)
+- [ ] Aufnahme als FITS (RAW) downloadbar machen
+
+## Phase 2 – Montierungssteuerung (Basis)
+- [ ] Verbindung zur EXOS II per USB (aus Exos2-Repo übernehmen)
+- [ ] Manuelle Steuerung: Slew in Teleskop-RA/DEC, Stop, Geschwindigkeit
+- [ ] Aktuelle Teleskop-RA/DEC auslesen und im Web-Interface anzeigen
+
+## Phase 3 – Plate-Solving
+- [ ] ASTAP lokal einbinden (Aufruf, Parsing der Lösung: RA/DEC, Rotation, Scale)
+- [ ] Testaufnahme → Plate-Solve → Ergebnis im Web-Interface anzeigen
+
+## Phase 4 – RoboScope-Kalibrierung (Kernfeature)
+- [ ] Koordinatentransformationen: Alt/Az ⟷ RA/DEC für Standort + Zeitpunkt
+      (astropy)
+- [ ] Ablauf „Kalibrierserie“: mehrere Testaufnahmen in unterschiedliche
+      Teleskop-RA/DEC-Richtungen, je Aufnahme Plate-Solving → reale RA/DEC
+- [ ] Aus (Teleskop-RA/DEC, reale RA/DEC, Zeit, Standort)-Tupeln die
+      Achsausrichtung der Montierung (Polhöhe/Azimut-Fehler) und den
+      RA/DEC-Nullpunkt-Offset schätzen (Ausgleichsrechnung)
+- [ ] Kalibrierergebnis speichern (`data/calibration/`), im Web-Interface
+      anzeigen, erneut kalibrieren können
+- [ ] Automatische Auswahl sinnvoller Kalibrier-Richtungen (Verteilung am
+      Himmel, Vermeidung von Horizontnähe/Bäumen etc.)
+
+## Phase 5 – GoTo auf Basis der Kalibrierung
+- [ ] Zielobjekt (RA/DEC oder Katalogname) → aktuelle Alt/Az für Standort/Zeit
+- [ ] Alt/Az → Teleskop-RA/DEC unter Verwendung des Kalibriermodells
+- [ ] Anfahren des Ziels, Nachführung
+- [ ] Periodische Korrektur / Re-Kalibrierung, da Teleskop-RA/DEC durch
+      Einnordungsfehler zeitlich nicht konstant zur realen RA/DEC ist
+- [ ] Optional: Verifikation nach GoTo per erneutem Plate-Solve (Ziel im Feld?)
+
+## Phase 6 – Web-Interface
+- [ ] Kamerasteuerung (Gain, Belichtung, Aufnahme, Vorschau, FITS-Download)
+- [ ] Montierungssteuerung (manuell + GoTo)
+- [ ] Kalibrier-Workflow (Serie starten, Fortschritt, Ergebnis)
+- [ ] Konfiguration: Teleskop-/Kamera-Profile verwalten
+
+## Phase 7 – Deployment auf Raspberry Pi
+- [ ] Backend auf Raspberry Pi lauffähig machen (USB-Zugriff, ASI-SDK, ASTAP
+      auf ARM)
+- [ ] Zugriff per WLAN vom Laptop/Handy aus
+- [ ] Autostart-Service
+
+## Später / Ideen (nicht priorisiert)
+- [ ] Autostacking / Live-Stacking
+- [ ] Autofocus
+- [ ] Mehrsterne-Kalibrierung / Modellverfeinerung während der Session
+- [ ] Objektkatalog-Integration (Messier, NGC, …) mit Sichtbarkeitsprüfung
+- [ ] Wetter-/Dämmerungs-Automatik (Session-Planung)
+- [ ] Mehrere Nutzerprofile / Fernzugriff über Internet (VPN)
+- [ ] Guiding (falls Zweitkamera vorhanden)

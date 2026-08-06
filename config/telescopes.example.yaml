@@ -1,0 +1,50 @@
+# Profile für Teleskop/Kamera-Kombinationen an der EXOS II.
+# Kopieren nach telescopes.yaml und anpassen (telescopes.yaml ist gitignored,
+# damit lokale Standortdaten nicht versioniert werden).
+
+site:
+  name: "Standort Standard"
+  latitude_deg: 48.0        # TODO: eigenen Standort eintragen
+  longitude_deg: 11.0       # TODO
+  elevation_m: 500          # TODO
+
+mount:
+  driver: exos2
+  connection: usb           # seriell über USB
+  port: auto                # z. B. /dev/ttyUSB0 oder COM-Port, "auto" = autodetect
+
+active_profile: ts70ed_asi178mm
+
+profiles:
+  ts70ed_asi178mm:
+    label: "TS-Optics 70/420 ED + ASI178MM"
+    telescope:
+      aperture_mm: 70
+      focal_length_mm: 420
+      f_ratio: 6.0
+    camera:
+      driver: zwo_asi
+      model: ASI178MM
+      pixel_size_um: 2.4
+      resolution: [3096, 2080]
+      cooled: false
+
+  # weitere Kamera/Teleskop-Kombinationen hier ergänzen:
+  # ts70ed_alt_cam:
+  #   label: "TS-Optics 70/420 ED + <andere Kamera>"
+  #   telescope:
+  #     aperture_mm: 70
+  #     focal_length_mm: 420
+  #     f_ratio: 6.0
+  #   camera:
+  #     driver: zwo_asi
+  #     model: "<Modell>"
+  #     pixel_size_um: 0.0
+  #     resolution: [0, 0]
+  #     cooled: false
+
+platesolve:
+  engine: astap
+  # Pfad zur ASTAP-Installation, ggf. anpassen
+  executable: /usr/local/bin/astap
+  # Downsample/Suchradius-Defaults können hier später ergänzt werden

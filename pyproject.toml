@@ -1,0 +1,31 @@
+[project]
+name = "roboscope"
+version = "0.1.0"
+description = "Selbstausrichtendes Roboter-Teleskop: EXOS II Montierung + ZWO ASI Kamera, Web-Interface, automatische Kalibrierung per Plate-Solving"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "pydantic>=2.7",
+    "pyserial>=3.5",
+    "astropy>=6.0",
+    "numpy>=1.26",
+    "pyyaml>=6.0",
+    "zwoasi>=0.1.2",
+    "astropy-healpix; python_version>='3.10'",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "httpx>=0.27",
+    "ruff>=0.5",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["backend/app"]
