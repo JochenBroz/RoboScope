@@ -23,3 +23,21 @@ class CaptureInfo(BaseModel):
     timestamp: str
     width: int
     height: int
+
+
+class MountStatus(BaseModel):
+    connected: bool
+    ra_hours: float | None = None
+    dec_deg: float | None = None
+    site_longitude_deg: float | None = None
+    site_latitude_deg: float | None = None
+
+
+class MountGotoRequest(BaseModel):
+    ra_hours: float
+    dec_deg: float
+
+
+class MountMoveRequest(BaseModel):
+    dra_deg: float
+    ddec_deg: float

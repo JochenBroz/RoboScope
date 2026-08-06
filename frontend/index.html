@@ -127,6 +127,15 @@
   .preview-box .empty { color: var(--red-faint); font-size: 12px; }
   .hint { color: var(--red-faint); font-size: 11px; margin-top: 8px; }
 
+  .nudge-pad {
+    display: grid;
+    grid-template-columns: repeat(3, 56px);
+    grid-template-rows: repeat(3, 40px);
+    gap: 6px;
+    margin: 10px 0;
+  }
+  .nudge-pad button { padding: 0; font-size: 14px; }
+
   table { width: 100%; border-collapse: collapse; font-size: 12px; }
   th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--red-faint); }
   th { color: var(--red-dim); font-weight: normal; text-transform: uppercase; letter-spacing: 0.05em; }
@@ -137,7 +146,7 @@
 </head>
 <body>
   <h1>RoboScope</h1>
-  <div class="subtitle">Kamerasteuerung &middot; TS-Optics 70/420 ED + ASI178MM</div>
+  <div class="subtitle">Kamera- &amp; Montierungssteuerung &middot; Bresser EXOS II + TS-Optics 70/420 ED + ASI178MM</div>
 
   <section>
     <h2>Kamera</h2>
@@ -173,6 +182,52 @@
   </section>
 
   <section>
+    <h2>Montierung</h2>
+    <div class="row">
+      <span id="mount-status-badge" class="status-badge off">getrennt</span>
+      <button id="btn-mount-connect" onclick="connectMount()">Verbinden</button>
+      <button id="btn-mount-disconnect" onclick="disconnectMount()" disabled>Trennen</button>
+    </div>
+    <div class="row">
+      <span id="mount-position" class="muted">-</span>
+    </div>
+    <div class="row">
+      <span id="mount-site" class="muted"></span>
+    </div>
+    <div class="row">
+      <label for="in-mount-ra">RA (h)</label>
+      <input type="number" id="in-mount-ra" value="0" min="0" max="24" step="0.01" />
+      <label for="in-mount-dec">DEC (&deg;)</label>
+      <input type="number" id="in-mount-dec" value="0" min="-90" max="90" step="0.1" />
+    </div>
+    <div class="row">
+      <button id="btn-mount-goto" class="primary" onclick="mountGoto()" disabled>GoTo</button>
+      <button id="btn-mount-sync" onclick="mountSync()" disabled>Sync (Position setzen)</button>
+      <button id="btn-mount-stop" onclick="mountStop()" disabled>Stop</button>
+      <button id="btn-mount-park" onclick="mountPark()" disabled>Parken</button>
+    </div>
+    <div class="row">
+      <label for="in-nudge-step">Schrittweite (&deg;)</label>
+      <input type="number" id="in-nudge-step" value="0.5" min="0.01" step="0.1" style="width:70px" />
+    </div>
+    <div class="nudge-pad">
+      <div></div>
+      <button class="nudge-btn" disabled onclick="nudge(0, nudgeStep())" title="Norden">&#9650; N</button>
+      <div></div>
+      <button class="nudge-btn" disabled onclick="nudge(-nudgeStep(), 0)" title="Westen">&#9664; W</button>
+      <button class="nudge-btn" disabled onclick="mountStop()" title="Stop">&#9632;</button>
+      <button class="nudge-btn" disabled onclick="nudge(nudgeStep(), 0)" title="Osten">&#9654; O</button>
+      <div></div>
+      <button class="nudge-btn" disabled onclick="nudge(0, -nudgeStep())" title="Süden">&#9660; S</button>
+      <div></div>
+    </div>
+    <div class="hint">RA/DEC sind Teleskop-Koordinaten der Montierung, noch nicht mit realen
+      Himmelskoordinaten kalibriert (kommt mit der RoboScope-Ausrichtung). "Sync" fährt nicht,
+      sondern setzt nur die aktuelle Position auf die eingetragenen Werte – z. B. nachdem ein
+      bekannter Stern manuell zentriert wurde.</div>
+  </section>
+
+  <section>
     <h2>Aufnahmen</h2>
     <table>
       <thead>
@@ -188,6 +243,7 @@
 
 <script>
 const API = "/api/camera";
+const MOUNT_API = "/api/mount";
 
 function log(msg, isError) {
   const el = document.getElementById("log");
@@ -195,8 +251,8 @@ function log(msg, isError) {
   el.className = isError ? "error" : "";
 }
 
-async function api(path, options) {
-  const resp = await fetch(API + path, options);
+async function apiCall(base, path, options) {
+  const resp = await fetch(base + path, options);
   const isJson = (resp.headers.get("content-type") || "").includes("application/json");
   const body = isJson ? await resp.json() : null;
   if (!resp.ok) {
@@ -204,6 +260,18 @@ async function api(path, options) {
     throw new Error(detail);
   }
   return body;
+}
+
+function api(path, options) {
+  return apiCall(API, path, options);
+}
+
+function mountApi(path, options) {
+  return apiCall(MOUNT_API, path, options);
+}
+
+function jsonPost(body) {
+  return { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
 }
 
 let cameraConnected = false;
@@ -377,9 +445,128 @@ async function loadCaptures() {
   }
 }
 
+let mountConnected = false;
+
+function setMountStatus(status) {
+  mountConnected = status.connected;
+  const badge = document.getElementById("mount-status-badge");
+  badge.textContent = mountConnected ? "verbunden" : "getrennt";
+  badge.className = "status-badge " + (mountConnected ? "on" : "off");
+
+  document.getElementById("btn-mount-connect").disabled = mountConnected;
+  document.getElementById("btn-mount-disconnect").disabled = !mountConnected;
+  document.getElementById("btn-mount-goto").disabled = !mountConnected;
+  document.getElementById("btn-mount-sync").disabled = !mountConnected;
+  document.getElementById("btn-mount-stop").disabled = !mountConnected;
+  document.getElementById("btn-mount-park").disabled = !mountConnected;
+  document.querySelectorAll(".nudge-btn").forEach((b) => (b.disabled = !mountConnected));
+
+  const posEl = document.getElementById("mount-position");
+  if (mountConnected && status.ra_hours !== null && status.dec_deg !== null) {
+    posEl.textContent = "RA " + status.ra_hours.toFixed(4) + "h   DEC " + status.dec_deg.toFixed(3) + "°";
+  } else {
+    posEl.textContent = "-";
+  }
+
+  const siteEl = document.getElementById("mount-site");
+  if (mountConnected && status.site_longitude_deg !== null && status.site_latitude_deg !== null) {
+    siteEl.textContent =
+      "Standort laut Montierung: LON " + status.site_longitude_deg.toFixed(3) +
+      "°  LAT " + status.site_latitude_deg.toFixed(3) + "°";
+  } else {
+    siteEl.textContent = "";
+  }
+}
+
+async function refreshMountStatus() {
+  try {
+    setMountStatus(await mountApi("/status"));
+  } catch (e) {
+    log("Mount-Status-Fehler: " + e.message, true);
+  }
+}
+
+async function connectMount() {
+  log("Verbinde Montierung...");
+  try {
+    setMountStatus(await mountApi("/connect", { method: "POST" }));
+    log("Montierung verbunden.");
+  } catch (e) {
+    log("Montierung-Verbindung fehlgeschlagen: " + e.message, true);
+  }
+}
+
+async function disconnectMount() {
+  try {
+    setMountStatus(await mountApi("/disconnect", { method: "POST" }));
+    log("Montierung getrennt.");
+  } catch (e) {
+    log("Fehler: " + e.message, true);
+  }
+}
+
+function mountTargetCoords() {
+  return {
+    ra_hours: parseFloat(document.getElementById("in-mount-ra").value),
+    dec_deg: parseFloat(document.getElementById("in-mount-dec").value),
+  };
+}
+
+async function mountGoto() {
+  const coords = mountTargetCoords();
+  try {
+    setMountStatus(await mountApi("/goto", jsonPost(coords)));
+    log("GoTo: RA " + coords.ra_hours + "h, DEC " + coords.dec_deg + "°");
+  } catch (e) {
+    log("GoTo fehlgeschlagen: " + e.message, true);
+  }
+}
+
+async function mountSync() {
+  const coords = mountTargetCoords();
+  try {
+    setMountStatus(await mountApi("/sync", jsonPost(coords)));
+    log("Position synchronisiert auf RA " + coords.ra_hours + "h, DEC " + coords.dec_deg + "°.");
+  } catch (e) {
+    log("Sync fehlgeschlagen: " + e.message, true);
+  }
+}
+
+async function mountStop() {
+  try {
+    setMountStatus(await mountApi("/stop", { method: "POST" }));
+    log("Montierung gestoppt.");
+  } catch (e) {
+    log("Fehler: " + e.message, true);
+  }
+}
+
+async function mountPark() {
+  try {
+    setMountStatus(await mountApi("/park", { method: "POST" }));
+    log("Parken ausgelöst.");
+  } catch (e) {
+    log("Fehler: " + e.message, true);
+  }
+}
+
+function nudgeStep() {
+  return parseFloat(document.getElementById("in-nudge-step").value) || 0.5;
+}
+
+async function nudge(dra_deg, ddec_deg) {
+  try {
+    setMountStatus(await mountApi("/move", jsonPost({ dra_deg, ddec_deg })));
+  } catch (e) {
+    log("Bewegung fehlgeschlagen: " + e.message, true);
+  }
+}
+
 refreshStatus();
 loadCaptures();
+refreshMountStatus();
 setInterval(refreshStatus, 4000);
+setInterval(refreshMountStatus, 3000);
 </script>
 </body>
 </html>

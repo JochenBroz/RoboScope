@@ -21,9 +21,20 @@
 - [x] Mit echter Hardware getestet (ASI178MM, Connect/Capture/Live laufen)
 
 ## Phase 2 – Montierungssteuerung (Basis)
-- [ ] Verbindung zur EXOS II per USB (aus Exos2-Repo übernehmen)
-- [ ] Manuelle Steuerung: Slew in Teleskop-RA/DEC, Stop, Geschwindigkeit
-- [ ] Aktuelle Teleskop-RA/DEC auslesen und im Web-Interface anzeigen
+- [x] Verbindung zur EXOS II per USB (`POST /api/mount/connect|disconnect`),
+      plattformunabhängige Port-Erkennung (siehe camera_asi-Analogon:
+      MOUNT_SERIAL_PORT-Env-Var, sonst automatische Suche)
+- [x] Manuelle Steuerung: GoTo in Teleskop-RA/DEC (`POST /api/mount/goto`),
+      Stop, Park, Sync, kleine Korrekturbewegungen (`/move`, Nudge-Pad im
+      Web-Interface)
+- [x] Aktuelle Teleskop-RA/DEC auslesen und im Web-Interface anzeigen
+      (`GET /api/mount/status`, Polling alle 3s)
+- [ ] "Geschwindigkeit" (kontinuierliches Fahren/Jogging über die
+      north/east/south/west-Rohbefehle) nicht implementiert – Protokoll
+      unterstützt sie laut exos2.py, aber ohne bekanntes Geschwindigkeits-
+      Argument bisher nicht angebunden
+- [ ] Noch nicht mit echter Hardware getestet (nur gegen Fake-Mount, siehe
+      backend/tests/test_mount_api.py)
 
 ## Phase 3 – Plate-Solving
 - [ ] ASTAP lokal einbinden (Aufruf, Parsing der Lösung: RA/DEC, Rotation, Scale)

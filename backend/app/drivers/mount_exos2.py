@@ -9,19 +9,57 @@ Koordinatenkonvention (wie im Original): RA in Stunden [0, 24), DEC in
 Grad [-90, 90] – Teleskop-Koordinaten, wie sie der GoTo-Controller selbst
 zählt (siehe docs/roboscope_algorithm.md für den Unterschied zu realen
 RA/DEC).
+
+Port-Auflösung (gleiches Problem wie bei der ASI-Lib: der USB-Seriell-
+Gerätename ist plattformabhängig, z. B. /dev/ttyUSB0 unter Linux/Raspberry
+Pi, /dev/cu.usbserial-XXXX oder /dev/cu.SLAB_USBtoUART unter macOS). Statt
+eines festen Pfads wird bei port=None automatisch die verfügbare serielle
+Schnittstelle gesucht (erster Treffer gewinnt), überschreibbar über die
+Umgebungsvariable MOUNT_SERIAL_PORT oder config/telescopes.yaml (mount.port).
 """
 
 from __future__ import annotations
 
 import atexit
 import logging
+import os
 import struct
 import threading
 
 import numpy as np
 import serial
+import serial.tools.list_ports
 
 logger = logging.getLogger(__name__)
+
+
+def resolve_port() -> str:
+    """Sucht eine serielle USB-Schnittstelle, falls kein Port explizit
+    konfiguriert ist. Wirft FileNotFoundError mit einer Anleitung, falls
+    nichts gefunden wird.
+    """
+    env = os.environ.get("MOUNT_SERIAL_PORT")
+    if env:
+        return env
+    ports = list(serial.tools.list_ports.comports())
+    if not ports:
+        raise FileNotFoundError(
+            "Keine serielle Schnittstelle gefunden. Montierung per USB anschließen "
+            "und erneut versuchen, oder Port explizit setzen: Umgebungsvariable "
+            "MOUNT_SERIAL_PORT oder config/telescopes.yaml (mount.port)."
+        )
+    non_bluetooth = [
+        p for p in ports if "bluetooth" not in (p.description or "").lower() and "bluetooth" not in p.device.lower()
+    ]
+    chosen = (non_bluetooth or ports)[0]
+    if len(ports) > 1:
+        logger.info(
+            "Mehrere serielle Schnittstellen gefunden (%s), verwende %s. Bei Bedarf über "
+            "MOUNT_SERIAL_PORT oder config/telescopes.yaml (mount.port) explizit setzen.",
+            ", ".join(p.device for p in ports),
+            chosen.device,
+        )
+    return chosen.device
 
 
 class Exos2Mount:
@@ -43,7 +81,7 @@ class Exos2Mount:
         "pos": b"\xff",
     }
 
-    def __init__(self, port: str = "/dev/ttyUSB0", baudrate: int = 9600, timeout: float = 3.0):
+    def __init__(self, port: str | None = None, baudrate: int = 9600, timeout: float = 3.0):
         self._port = port
         self._baudrate = baudrate
         self._timeout = timeout
@@ -54,10 +92,11 @@ class Exos2Mount:
 
     # -- Verbindung -------------------------------------------------------
     def connect(self) -> None:
-        self._ser = serial.Serial(self._port, self._baudrate, timeout=self._timeout)
+        port = self._port or resolve_port()
+        self._ser = serial.Serial(port, self._baudrate, timeout=self._timeout)
         self._write_command("site")
         self.site_lon, self.site_lat = self._read_float()
-        logger.info("Mount verbunden (%s): Site LON=%s LAT=%s", self._port, self.site_lon, self.site_lat)
+        logger.info("Mount verbunden (%s): Site LON=%s LAT=%s", port, self.site_lon, self.site_lat)
         atexit.register(self.disconnect)
 
     def disconnect(self) -> None:
