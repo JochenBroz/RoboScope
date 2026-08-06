@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -75,6 +75,7 @@ def _usable_samples() -> list[CalibrationSampleInfo]:
                 CalibrationSampleInfo(
                     capture_id=capture_id,
                     timestamp=info.timestamp,
+                    exposure_s=info.exposure_s,
                     scope_ra_hours=info.scope_ra_hours,
                     scope_dec_deg=info.scope_dec_deg,
                     solved_ra_hours=info.solved_ra_hours,
@@ -118,7 +119,14 @@ def fit(body: CalibrationFitRequest | None = None):
             scope_dec_deg=s.scope_dec_deg,
             real_ra_hours=s.solved_ra_hours,
             real_dec_deg=s.solved_dec_deg,
-            timestamp_utc=_parse_timestamp(s.timestamp),
+            # DATE-OBS ist der Belichtungsbeginn (siehe camera_asi.py), die
+            # Plate-Solve-Lösung beschreibt aber näherungsweise die Mitte
+            # der Belichtung (Sterne über die ganze Belichtungsdauer
+            # integriert) - für die Zeitreferenz der RA/DEC<->Alt/Az-
+            # Umrechnung daher die Belichtungsmitte verwenden, nicht den
+            # rohen DATE-OBS-Wert. Bei 15-30s Belichtungen macht das einen
+            # spürbaren Unterschied (mehrere hundert Bogensekunden).
+            timestamp_utc=_parse_timestamp(s.timestamp) + timedelta(seconds=s.exposure_s / 2.0),
             capture_id=s.capture_id,
         )
         for s in usable

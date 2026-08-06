@@ -134,12 +134,23 @@ class AsiCamera:
             return self._camera.capture()
 
     def capture_fits(self, path: str, header_extra: dict | None = None) -> str:
-        """Nimmt ein Bild auf und speichert es als FITS (RAW) unter `path`."""
+        """Nimmt ein Bild auf und speichert es als FITS (RAW) unter `path`.
+
+        DATE-OBS wird VOR dem eigentlichen (blockierenden, bis zu mehrere
+        zehn Sekunden dauernden) Belichtungsaufruf gestempelt, nicht danach
+        - FITS-Konvention ist DATE-OBS = Beginn der Belichtung, nicht Ende.
+        Das ist nicht nur Kosmetik: die RoboScope-Kalibrierung (siehe
+        calibration/roboscope.py) nutzt DATE-OBS als Zeitreferenz für die
+        RA/DEC<->Alt/Az-Umrechnung - ein systematischer Versatz um die
+        Belichtungsdauer (bei 15-30s Belichtung mehrere hundert Bogen-
+        sekunden Fehler durch die Erddrehung) hätte sich sonst direkt in die
+        Ausgleichsrechnung eingeschlichen."""
+        started_at = datetime.now(timezone.utc)
         data = self.capture()
         header = fits.Header()
         header["GAIN"] = self.gain
         header["EXPTIME"] = self.exposure_s
-        header["DATE-OBS"] = datetime.now(timezone.utc).isoformat()
+        header["DATE-OBS"] = started_at.isoformat()
         if header_extra:
             for key, value in header_extra.items():
                 header[key] = value

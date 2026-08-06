@@ -53,6 +53,7 @@ class CalibrationSampleInfo(BaseModel):
 
     capture_id: str
     timestamp: str
+    exposure_s: float
     scope_ra_hours: float
     scope_dec_deg: float
     solved_ra_hours: float
