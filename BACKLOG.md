@@ -33,10 +33,20 @@
       north/east/south/west-Rohbefehle) nicht implementiert – Protokoll
       unterstützt sie laut exos2.py, aber ohne bekanntes Geschwindigkeits-
       Argument bisher nicht angebunden
-- [x] Mit echter Hardware getestet (EXOS II über USB) – dabei zwei Bugs
+- [x] Mit echter Hardware getestet (EXOS II über USB) – dabei mehrere Bugs
       gefunden und gefixt: falsche Port-Auswahl auf macOS (siehe
-      resolve_port(), bevorzugt jetzt usbserial/usbmodem-Muster) und
-      Treiber-Absturz bei I/O-Fehlern statt sauberem "getrennt"-Zustand
+      resolve_port(), bevorzugt jetzt usbserial/usbmodem-Muster),
+      Treiber-Absturz bei I/O-Fehlern statt sauberem "getrennt"-Zustand,
+      und – der eigentliche Grund für dauerhaft leere Positionsanzeige –
+      ein grundlegendes Protokoll-Missverständnis: Referenzabgleich mit dem
+      INDI-Treiber github.com/kneo/indi-bresserexos2 ergab, dass 0xFF keine
+      gültige Anfrage ist, sondern nur die Kennung, mit der die Montierung
+      von sich aus ~1x/s ihre Position meldet (Push, kein Request/Response);
+      ein ungültiges Kommando stoppt laut Referenz-Treiber das automatische
+      Reporting komplett. mount_exos2.py entsprechend umgebaut: Hintergrund-
+      Thread liest fortlaufend, parst 13-Byte-Frames per Header-Suche und
+      cached Position/Standort nach Report-ID; get_position() liest nur noch
+      diesen Cache. Noch nicht erneut mit echter Hardware verifiziert.
 
 ## Phase 3 – Plate-Solving
 - [ ] ASTAP lokal einbinden (Aufruf, Parsing der Lösung: RA/DEC, Rotation, Scale)

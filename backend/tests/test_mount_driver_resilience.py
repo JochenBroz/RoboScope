@@ -38,8 +38,12 @@ def test_io_error_marks_mount_as_disconnected():
     mount = _connected_mount_with_failing_serial()
     assert mount.is_connected is True
 
+    # get_position() liest seit dem Umbau auf das Push-Modell nur noch einen
+    # Cache und rührt die Hardware gar nicht mehr an - der I/O-Fehler zeigt
+    # sich also beim nächsten ausgehenden Kommando (write), nicht mehr beim
+    # (inzwischen entfallenen) synchronen Read einer Positionsabfrage.
     try:
-        mount.get_position()
+        mount.stop()
     except Exception:
         pass  # der Fehler selbst wird erwartet, uns interessiert der Folgezustand
 

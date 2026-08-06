@@ -1,9 +1,34 @@
 """Ansteuerung der Bresser EXOS II (GoTo) per USB/seriell.
 
-Protokoll und Grundlogik übernommen aus dem ursprünglichen Exos2-Repo
-(github.com/JochenBroz/Exos2, exos2.py), auf eine wiederverwendbare
-Treiberklasse umgestellt: kein Flask, keine automatische Verbindung beim
-Import (`connect()` wird explizit von der API-Schicht aufgerufen).
+Protokoll-Grundlage: das ursprüngliche Exos2-Repo (github.com/JochenBroz/Exos2,
+exos2.py) UND der Referenz-INDI-Treiber github.com/kneo/indi-bresserexos2
+(SerialCommand.hpp/.cpp, SerialCommandTransceiver.hpp), der das Protokoll per
+Sniffing reverse-engineered hat.
+
+Wichtige Erkenntnis aus dem Referenz-Treiber, die unsere erste Portierung
+falsch gemacht hat: Die Montierung kennt KEIN "gib mir deine Position"-
+Kommando. 0xFF ist ausschließlich die Kennung, mit der die Montierung von
+sich aus etwa einmal pro Sekunde ihre aktuelle Position meldet (Push, kein
+Request/Response). Ebenso ist 0xFE die Kennung, mit der (nach einer
+Standort-Anfrage) der Standort gemeldet wird. Beides sind reine
+Empfangs-IDs - sie an die Montierung zu SENDEN ist ein ungültiges Kommando.
+Und laut Referenz-Treiber-Doku gilt: "If an invalid command is issued the
+telescope controller stops reporting its status, until another valid
+command is issued." Unser ursprüngliches get_position() sendete genau
+dieses 0xFF als Anfrage - was das automatische Reporting der Montierung
+vermutlich bei jedem Aufruf zum Erliegen brachte. Symptom im Betrieb:
+Positionsanzeige blieb dauerhaft leer, nur rund um andere (gültige) Befehle
+wie park() kamen zufällig Updates durch.
+
+Architektur hier entsprechend an den Referenz-Treiber angelehnt: ein
+Hintergrund-Thread liest fortlaufend vom seriellen Port, sucht im Puffer
+nach dem 4-Byte-Header und parst vollständige 13-Byte-Frames. Je nach
+Kennung (Byte 4) wird der aktuelle Positions- bzw. Standort-Cache
+aktualisiert. get_position() liefert nur noch den zuletzt empfangenen,
+gecachten Wert - kein Senden mehr nötig oder erlaubt. Ausgehende Befehle
+(goto/sync/stop/park/site-Anfrage/disc) bleiben Fire-and-Forget, wie im
+Referenz-Treiber auch (dort gibt es keine synchrone Read-Erwartung nach dem
+Senden).
 
 Koordinatenkonvention (wie im Original): RA in Stunden [0, 24), DEC in
 Grad [-90, 90] – Teleskop-Koordinaten, wie sie der GoTo-Controller selbst
@@ -14,8 +39,8 @@ Port-Auflösung (gleiches Problem wie bei der ASI-Lib: der USB-Seriell-
 Gerätename ist plattformabhängig, z. B. /dev/ttyUSB0 unter Linux/Raspberry
 Pi, /dev/cu.usbserial-XXXX oder /dev/cu.SLAB_USBtoUART unter macOS). Statt
 eines festen Pfads wird bei port=None automatisch die verfügbare serielle
-Schnittstelle gesucht (erster Treffer gewinnt), überschreibbar über die
-Umgebungsvariable MOUNT_SERIAL_PORT oder config/telescopes.yaml (mount.port).
+Schnittstelle gesucht, überschreibbar über die Umgebungsvariable
+MOUNT_SERIAL_PORT oder config/telescopes.yaml (mount.port).
 """
 
 from __future__ import annotations
@@ -79,7 +104,7 @@ def resolve_port() -> str:
 
 
 class Exos2Mount:
-    _PREFIX = b"\x55\xaa\x01\x09"
+    _HEADER = b"\x55\xaa\x01\x09"
     _CMDS = {
         "null": b"\x00",
         "east": b"\x01",
@@ -88,20 +113,24 @@ class Exos2Mount:
         "south": b"\x08",
         "stop": b"\x1d",
         "park": b"\x1e",
-        "site": b"\x1f",
+        "site": b"\x1f",  # Anfrage: "sende mir deinen Standort" (gültiges Eingangskommando)
         "disc": b"\x22",
         "goto": b"\x23",
         "sync": b"\x24",
         "set_site": b"\x25",
         "set_data": b"\x26",
-        "pos": b"\xff",
     }
+    # Reine Empfangs-Kennungen: NIEMALS an die Montierung senden (siehe Moduldoc).
+    _REPORT_SITE_LOCATION = 0xFE
+    _REPORT_POSITION = 0xFF
+    # Nach dieser Zeit ohne neue Positionsmeldung gilt die letzte Position als veraltet.
+    _POSITION_STALE_AFTER_S = 5.0
 
     def __init__(
         self,
         port: str | None = None,
         baudrate: int = 9600,
-        timeout: float = 3.0,
+        timeout: float = 0.5,
         boot_delay: float = 2.0,
     ):
         self._port = port
@@ -109,9 +138,24 @@ class Exos2Mount:
         self._timeout = timeout
         self._boot_delay = boot_delay
         self._ser: serial.Serial | None = None
-        self._lock = threading.Lock()
+        self._write_lock = threading.Lock()
+
+        self._state_lock = threading.Lock()
         self.site_lon: float | None = None
         self.site_lat: float | None = None
+        self._last_ra: float | None = None
+        self._last_dec: float | None = None
+        self._last_position_at: float | None = None
+        self._site_ready = threading.Event()
+        # Wie lange connect() maximal auf die erste Standort-Meldung wartet,
+        # bevor es (einmal) erneut anfragt bzw. schließlich aufgibt. Als
+        # Instanzattribut statt Konstante, damit Tests es verkürzen können,
+        # ohne echte Sekunden warten zu müssen.
+        self._site_wait_timeout = 3.0
+
+        self._reader_thread: threading.Thread | None = None
+        self._reader_running = False
+        self._recv_buffer = bytearray()
 
     # -- Verbindung -------------------------------------------------------
     def connect(self) -> None:
@@ -120,20 +164,39 @@ class Exos2Mount:
         # Viele USB-Seriell-Chips (CH340, CP210x, Arduino-kompatible Boards)
         # toggeln DTR beim Öffnen des Ports, was einen Reset der angeschlossenen
         # Elektronik auslöst. Ohne kurze Wartezeit kommt die erste Anfrage
-        # (site) oft, bevor die Montierung wieder hochgefahren/bereit ist -
-        # Symptom: Verbindung "klappt" (kein Fehler), aber Site LON/LAT
-        # bleiben None. Deshalb kurz warten und bei Bedarf einmal erneut
-        # versuchen, bevor wir aufgeben.
+        # oft, bevor die Montierung wieder hochgefahren/bereit ist.
         time.sleep(self._boot_delay)
-        self.site_lon, self.site_lat = self._query_float("site")
+
+        self._recv_buffer.clear()
+        self._site_ready.clear()
+        self._reader_running = True
+        self._reader_thread = threading.Thread(target=self._reader_loop, daemon=True)
+        self._reader_thread.start()
+
+        # Standort anfragen (gültiges Kommando) und auf die asynchrone Antwort
+        # warten, die der Reader-Thread aus dem Datenstrom parst. Ein
+        # threading.Event statt einer Sleep-Polling-Schleife, damit wir sofort
+        # weitermachen, sobald die Meldung ankommt, statt bis zum nächsten
+        # Poll-Intervall zu warten.
+        self._write_command("site")
+        self.site_lon, self.site_lat = self._wait_for_site(self._site_wait_timeout)
         if self.site_lon is None or self.site_lat is None:
             logger.warning("Keine Antwort auf Site-Abfrage direkt nach Verbindungsaufbau, versuche erneut...")
-            time.sleep(1.0)
-            self.site_lon, self.site_lat = self._query_float("site")
+            self._write_command("site")
+            self.site_lon, self.site_lat = self._wait_for_site(self._site_wait_timeout)
         logger.info("Mount verbunden (%s): Site LON=%s LAT=%s", port, self.site_lon, self.site_lat)
         atexit.register(self.disconnect)
 
+    def _wait_for_site(self, timeout: float) -> tuple[float | None, float | None]:
+        self._site_ready.wait(timeout)
+        with self._state_lock:
+            return self.site_lon, self.site_lat
+
     def disconnect(self) -> None:
+        self._reader_running = False
+        if self._reader_thread is not None:
+            self._reader_thread.join(timeout=2.0)
+            self._reader_thread = None
         if self._ser is None:
             return
         try:
@@ -154,9 +217,10 @@ class Exos2Mount:
     def is_connected(self) -> bool:
         return self._ser is not None and self._ser.is_open
 
-    # -- Low-Level ----------------------------------------------------------
+    # -- Senden (Fire-and-forget, wie im Referenz-Treiber) ---------------------
     def _handle_io_error(self, exc: Exception) -> None:
         logger.error("Serielle Verbindung zur Montierung verloren: %s", exc)
+        self._reader_running = False
         if self._ser is not None:
             try:
                 self._ser.close()
@@ -164,22 +228,14 @@ class Exos2Mount:
                 pass
         self._ser = None
 
-    def _send(self, cmd: str, arg1: bytes, arg2: bytes) -> None:
-        """Reines Senden, OHNE Lock - Aufrufer muss self._lock bereits halten."""
-        command = self._PREFIX + self._CMDS[cmd] + arg1 + arg2
-        logger.debug('Sende Kommando "%s": %s', cmd, command.hex())
-        self._ser.write(command)
-
     def _write_command(self, cmd: str, arg1: bytes = b"\x00\x00\x00\x00", arg2: bytes = b"\x00\x00\x00\x00") -> None:
-        """Fire-and-forget-Kommando (goto/sync/stop/park/disc) - erwartet
-        keine Antwort. Läuft trotzdem unter Lock, damit es nicht mitten in
-        die Sende-/Empfangs-Transaktion eines gleichzeitigen _query_float()
-        (z. B. eines parallelen Status-Pollings) hineinplatzt."""
         if self._ser is None:
             raise RuntimeError("Montierung nicht verbunden")
+        command = self._HEADER + self._CMDS[cmd] + arg1 + arg2
+        logger.debug('Sende Kommando "%s": %s', cmd, command.hex())
         try:
-            with self._lock:
-                self._send(cmd, arg1, arg2)
+            with self._write_lock:
+                self._ser.write(command)
         except Exception as exc:
             self._handle_io_error(exc)
             raise
@@ -187,40 +243,64 @@ class Exos2Mount:
     def _write_float_command(self, cmd: str, arg1: float, arg2: float) -> None:
         self._write_command(cmd, struct.pack("<f", arg1), struct.pack("<f", arg2))
 
-    def _query_float(
-        self, cmd: str, arg1: bytes = b"\x00\x00\x00\x00", arg2: bytes = b"\x00\x00\x00\x00"
-    ) -> tuple[float | None, float | None]:
-        """Sendet ein Kommando und liest die zugehörige 13-Byte-Antwort -
-        Senden und Empfangen ATOMAR unter demselben Lock.
+    # -- Empfangen (Hintergrund-Thread, liest kontinuierlich mit) -------------
+    def _reader_loop(self) -> None:
+        while self._reader_running and self._ser is not None:
+            try:
+                chunk = self._ser.read(64)
+            except Exception as exc:
+                self._handle_io_error(exc)
+                return
+            if chunk:
+                self._recv_buffer.extend(chunk)
+                self._parse_buffer()
 
-        Wichtig: früher waren Senden und Empfangen zwei getrennte Lock-
-        Abschnitte. Bei gleichzeitigen Requests (Status-Polling alle 3s
-        parallel zu manuellen GoTo/Sync/Stop-Klicks - FastAPI bearbeitet
-        Requests aus verschiedenen Threads echt parallel) konnte sich ein
-        anderer Thread zwischen "pos" senden und die Antwort lesen
-        drängeln und die serielle Verbindung durcheinanderbringen. Symptom
-        im Bugreport: Position blieb dauerhaft "-", nur während des
-        Park-Slews kamen (zufällig passende) Updates durch.
-        """
-        if self._ser is None:
-            raise RuntimeError("Montierung nicht verbunden")
-        try:
-            with self._lock:
-                self._send(cmd, arg1, arg2)
-                data = self._ser.read(13)
-        except Exception as exc:
-            self._handle_io_error(exc)
-            raise
-        if len(data) == 13:
-            val1 = struct.unpack("<f", data[-8:-4])[0]
-            val2 = struct.unpack("<f", data[-4:])[0]
-            return val1, val2
-        return None, None
+    def _parse_buffer(self) -> None:
+        while True:
+            idx = self._recv_buffer.find(self._HEADER)
+            if idx == -1:
+                # Kein Header im Puffer - nur die letzten paar Bytes behalten
+                # (könnten der Anfang eines noch unvollständigen Headers sein),
+                # Rest verwerfen statt den Puffer unbegrenzt wachsen zu lassen.
+                if len(self._recv_buffer) > len(self._HEADER):
+                    del self._recv_buffer[: -len(self._HEADER)]
+                return
+            if idx > 0:
+                del self._recv_buffer[:idx]  # Müll vor dem Header verwerfen
+            if len(self._recv_buffer) < 13:
+                return  # Frame noch nicht vollständig angekommen
+            frame = bytes(self._recv_buffer[:13])
+            del self._recv_buffer[:13]
+            self._handle_frame(frame)
+
+    def _handle_frame(self, frame: bytes) -> None:
+        report_id = frame[4]
+        val1 = struct.unpack("<f", frame[5:9])[0]
+        val2 = struct.unpack("<f", frame[9:13])[0]
+        if report_id == self._REPORT_SITE_LOCATION:
+            with self._state_lock:
+                self.site_lon, self.site_lat = val1, val2
+            self._site_ready.set()
+        elif report_id == self._REPORT_POSITION:
+            with self._state_lock:
+                self._last_ra, self._last_dec = val1, val2
+                self._last_position_at = time.monotonic()
+        # Andere/unbekannte IDs (z. B. Echo eigener Kommandos) werden ignoriert.
 
     # -- Öffentliche API ------------------------------------------------------
     def get_position(self) -> tuple[float | None, float | None]:
-        """Aktuelle Teleskop-Position (RA in Stunden, DEC in Grad)."""
-        return self._query_float("pos")
+        """Zuletzt von der Montierung gemeldete Teleskop-Position (RA in
+        Stunden, DEC in Grad). Die Montierung meldet ihre Position von sich
+        aus etwa einmal pro Sekunde - es gibt kein Kommando, das aktiv
+        abzufragen. Liefert (None, None), wenn noch keine oder nur eine zu
+        alte Meldung vorliegt (z. B. direkt nach dem Verbinden, bevor die
+        erste automatische Meldung eintrifft)."""
+        with self._state_lock:
+            if self._last_position_at is None:
+                return None, None
+            if time.monotonic() - self._last_position_at > self._POSITION_STALE_AFTER_S:
+                return None, None
+            return self._last_ra, self._last_dec
 
     def slew_to(self, ra_hours: float, dec_deg: float) -> None:
         """Fährt die angegebene Teleskop-RA/DEC-Position an (GoTo)."""
@@ -235,12 +315,18 @@ class Exos2Mount:
         self._write_command("park")
 
     def sync(self, ra_hours: float, dec_deg: float) -> None:
-        """Setzt die aktuelle Teleskopposition auf die angegebene RA/DEC
-        (z. B. zur manuellen Erstausrichtung)."""
+        """Setzt die aktuelle Teleskopposition auf die angegebene RA/DEC.
+
+        Hinweis aus dem Referenz-Treiber: die Handbox akzeptiert Sync
+        offenbar nur, während sie "trackt" (nachführt) - typischerweise
+        also erst, nachdem manuell (z. B. per Handbox-Pfeiltasten) auf ein
+        bekanntes Objekt zentriert wurde, nicht als beliebiger Befehl im
+        Leerlauf."""
         self._write_float_command("sync", ra_hours, dec_deg)
 
     def move_relative(self, dra_deg: float, ddec_deg: float):
-        """Bewegt relativ zur aktuellen Position (kleine Korrektur-Slews)."""
+        """Bewegt relativ zur aktuellen (gecachten) Position (kleine
+        Korrektur-Slews via GoTo, kein natives Jog-Kommando)."""
         ra, dec = self.get_position()
         if ra is None or dec is None:
             return None, None, None, None
