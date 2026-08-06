@@ -130,6 +130,29 @@ def test_unknown_capture_returns_404(client, fake_camera):
     assert resp.status_code == 404
 
 
+def test_delete_capture(client, fake_camera):
+    client.post("/api/camera/connect")
+    capture_id = client.post("/api/camera/capture").json()["id"]
+
+    resp = client.get("/api/camera/captures")
+    assert any(c["id"] == capture_id for c in resp.json())
+
+    resp = client.delete(f"/api/camera/captures/{capture_id}")
+    assert resp.status_code == 200
+    assert resp.json() == {"deleted": capture_id}
+
+    resp = client.get("/api/camera/captures")
+    assert not any(c["id"] == capture_id for c in resp.json())
+
+    # Datei ist jetzt weg -> auch Preview/FITS-Download liefern sauber 404
+    assert client.get(f"/api/camera/captures/{capture_id}/preview").status_code == 404
+
+
+def test_delete_unknown_capture_returns_404(client, fake_camera):
+    resp = client.delete("/api/camera/captures/does-not-exist")
+    assert resp.status_code == 404
+
+
 def test_live_view_without_connection_fails(client, fake_camera):
     resp = client.get("/api/camera/live")
     assert resp.status_code == 409

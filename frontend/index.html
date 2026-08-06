@@ -149,42 +149,6 @@
   <div class="subtitle">Kamera- &amp; Montierungssteuerung &middot; Bresser EXOS II + TS-Optics 70/420 ED + ASI178MM</div>
 
   <section>
-    <h2>Kamera</h2>
-    <div class="row">
-      <span id="status-badge" class="status-badge off">getrennt</span>
-      <button id="btn-connect" onclick="connectCamera()">Verbinden</button>
-      <button id="btn-disconnect" onclick="disconnectCamera()" disabled>Trennen</button>
-    </div>
-    <div class="row">
-      <label for="in-gain">Gain</label>
-      <input type="number" id="in-gain" value="250" min="0" max="600" step="1" />
-      <label for="in-exposure">Belichtung (s)</label>
-      <input type="number" id="in-exposure" value="2.0" min="0.001" step="0.5" />
-      <button id="btn-apply-settings" onclick="applySettings()">Übernehmen</button>
-    </div>
-    <div class="row">
-      <button id="btn-capture" class="primary" onclick="capture()" disabled>Aufnehmen</button>
-      <span id="capture-status" class="muted"></span>
-    </div>
-    <div id="preview-wrap" class="preview-box"><span class="empty">keine Aufnahme ausgewählt</span></div>
-  </section>
-
-  <section>
-    <h2>Live-Vorschau (Fokussieren)</h2>
-    <div class="row">
-      <button id="btn-live" onclick="toggleLive()" disabled>Live-Vorschau starten</button>
-      <button onclick="quickFocusExposure()">Kurzbelichtung (0,5s)</button>
-    </div>
-    <div id="live-wrap" class="preview-box"><span class="empty">Live-Vorschau aus</span></div>
-    <div class="hint">Nutzt Gain/Belichtung von oben. Für flüssiges Fokussieren kurze
-      Belichtungszeit (0,2–1s) wählen, für die eigentliche Aufnahme danach wieder
-      hochsetzen. Änderungen an Gain/Belichtung während die Live-Vorschau läuft
-      greifen erst mit dem nächsten Frame (Kamera kann nicht mitten in einer
-      Belichtung umgestellt werden) - bei langer Belichtungszeit lieber kurz
-      stoppen, ändern, neu starten.</div>
-  </section>
-
-  <section>
     <h2>Montierung</h2>
     <div class="row">
       <span id="mount-status-badge" class="status-badge off">getrennt</span>
@@ -228,6 +192,37 @@
       Himmelskoordinaten kalibriert (kommt mit der RoboScope-Ausrichtung). "Sync" fährt nicht,
       sondern setzt nur die aktuelle Position auf die eingetragenen Werte – z. B. nachdem ein
       bekannter Stern manuell zentriert wurde.</div>
+  </section>
+
+  <section>
+    <h2>Kamera</h2>
+    <div class="row">
+      <span id="status-badge" class="status-badge off">getrennt</span>
+      <button id="btn-connect" onclick="connectCamera()">Verbinden</button>
+      <button id="btn-disconnect" onclick="disconnectCamera()" disabled>Trennen</button>
+    </div>
+    <div class="row">
+      <label for="in-gain">Gain</label>
+      <input type="number" id="in-gain" value="250" min="0" max="600" step="1" />
+      <label for="in-exposure">Belichtung (s)</label>
+      <input type="number" id="in-exposure" value="2.0" min="0.001" step="0.5" />
+      <button id="btn-apply-settings" onclick="applySettings()">Übernehmen</button>
+    </div>
+    <div class="row">
+      <button id="btn-capture" class="primary" onclick="capture()" disabled>Aufnehmen</button>
+      <button id="btn-live" onclick="toggleLive()" disabled>Live-Vorschau starten</button>
+      <button onclick="quickFocusExposure()">Kurzbelichtung (0,5s)</button>
+      <span id="capture-status" class="muted"></span>
+    </div>
+    <!-- Ein einziges Bild-Canvas für Live-Vorschau UND letztes Foto - nie
+         beides gleichzeitig, damit klar ist, was man gerade sieht. -->
+    <div id="image-wrap" class="preview-box"><span class="empty">kein Bild</span></div>
+    <div class="hint">Live-Vorschau nutzt Gain/Belichtung von oben. Für flüssiges Fokussieren kurze
+      Belichtungszeit (0,2–1s) wählen, für die eigentliche Aufnahme danach wieder
+      hochsetzen. Änderungen an Gain/Belichtung während die Live-Vorschau läuft
+      greifen erst mit dem nächsten Frame (Kamera kann nicht mitten in einer
+      Belichtung umgestellt werden) - bei langer Belichtungszeit lieber kurz
+      stoppen, ändern, neu starten.</div>
   </section>
 
   <section>
@@ -279,6 +274,7 @@ function jsonPost(body) {
 
 let cameraConnected = false;
 let liveActive = false;
+let lastCaptureId = null;
 // "Dirty"-Flag statt reiner Fokus-Prüfung: sobald der Nutzer Gain/Exposure
 // anfasst, überschreibt kein periodischer Status-Poll mehr die Felder -
 // auch nicht, nachdem der Fokus (z. B. durch Klicks in der Montierungs-
@@ -387,25 +383,40 @@ async function capture() {
   }
 }
 
+// Nur ein Bild-Canvas für Live-Vorschau ODER letztes Foto (nie beides) -
+// updateImageDisplay() ist die einzige Stelle, die #image-wrap befüllt.
+function updateImageDisplay() {
+  const wrap = document.getElementById("image-wrap");
+  wrap.innerHTML = "";
+  if (liveActive) {
+    const img = document.createElement("img");
+    img.alt = "Live-Vorschau";
+    img.onerror = () => {
+      if (liveActive) {
+        log("Live-Vorschau unterbrochen.", true);
+        stopLive();
+      }
+    };
+    img.src = API + "/live?_=" + Date.now();
+    wrap.appendChild(img);
+  } else if (lastCaptureId) {
+    const img = document.createElement("img");
+    img.src = API + "/captures/" + lastCaptureId + "/preview?_=" + Date.now();
+    img.alt = lastCaptureId;
+    wrap.appendChild(img);
+  } else {
+    wrap.innerHTML = '<span class="empty">kein Bild</span>';
+  }
+}
+
 function toggleLive() {
   if (liveActive) {
     stopLive();
     return;
   }
   if (!cameraConnected) return;
-  const wrap = document.getElementById("live-wrap");
-  wrap.innerHTML = "";
-  const img = document.createElement("img");
-  img.alt = "Live-Vorschau";
-  img.onerror = () => {
-    if (liveActive) {
-      log("Live-Vorschau unterbrochen.", true);
-      stopLive();
-    }
-  };
-  img.src = API + "/live?_=" + Date.now();
-  wrap.appendChild(img);
   liveActive = true;
+  updateImageDisplay();
   document.getElementById("btn-live").textContent = "Live-Vorschau stoppen";
   document.getElementById("btn-disconnect").disabled = true;
   document.getElementById("btn-capture").disabled = true;
@@ -414,10 +425,11 @@ function toggleLive() {
 
 function stopLive() {
   liveActive = false;
-  const wrap = document.getElementById("live-wrap");
-  // img-Element entfernen, damit der Browser die laufende MJPEG-Verbindung
-  // tatsächlich schließt (nur src ändern reicht dafür nicht zuverlässig).
-  wrap.innerHTML = '<span class="empty">Live-Vorschau aus</span>';
+  // Canvas neu aufbauen (img-Element entfernen), damit der Browser die
+  // laufende MJPEG-Verbindung tatsächlich schließt (nur src ändern reicht
+  // dafür nicht zuverlässig) - danach zeigt updateImageDisplay() wieder das
+  // letzte Foto bzw. "kein Bild".
+  updateImageDisplay();
   document.getElementById("btn-live").textContent = "Live-Vorschau starten";
   document.getElementById("btn-disconnect").disabled = !cameraConnected;
   document.getElementById("btn-capture").disabled = !cameraConnected;
@@ -431,12 +443,9 @@ async function quickFocusExposure() {
 }
 
 function showPreview(id) {
-  const wrap = document.getElementById("preview-wrap");
-  wrap.innerHTML = "";
-  const img = document.createElement("img");
-  img.src = API + "/captures/" + id + "/preview?_=" + Date.now();
-  img.alt = id;
-  wrap.appendChild(img);
+  if (liveActive) stopLive(); // nur ein Canvas - Live-Ansicht weicht dem angeforderten Foto
+  lastCaptureId = id;
+  updateImageDisplay();
 }
 
 function formatTime(iso) {
@@ -465,11 +474,27 @@ async function loadCaptures() {
         <td>
           <button onclick="showPreview('${c.id}')">Anzeigen</button>
           <a href="${API}/captures/${c.id}/fits" style="color:var(--red-dim)">FITS</a>
+          <button onclick="deleteCapture('${c.id}')" title="Löschen">&#10005;</button>
         </td>`;
       body.appendChild(tr);
     }
   } catch (e) {
     log("Fehler beim Laden der Aufnahmen: " + e.message, true);
+  }
+}
+
+async function deleteCapture(id) {
+  if (!confirm("Aufnahme " + id + " wirklich löschen?")) return;
+  try {
+    await api("/captures/" + id, { method: "DELETE" });
+    if (lastCaptureId === id) {
+      lastCaptureId = null;
+      updateImageDisplay();
+    }
+    await loadCaptures();
+    log("Aufnahme " + id + " gelöscht.");
+  } catch (e) {
+    log("Löschen fehlgeschlagen: " + e.message, true);
   }
 }
 

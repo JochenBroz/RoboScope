@@ -114,6 +114,15 @@ def list_captures():
     return [_read_capture_info(cid) for cid in ids]
 
 
+@router.delete("/captures/{capture_id}")
+def delete_capture(capture_id: str):
+    path = _capture_path(capture_id)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Aufnahme nicht gefunden")
+    path.unlink()
+    return {"deleted": capture_id}
+
+
 @router.get("/captures/{capture_id}/fits")
 def download_fits(capture_id: str):
     path = _capture_path(capture_id)
