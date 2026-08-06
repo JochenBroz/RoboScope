@@ -125,13 +125,11 @@ class Exos2Mount:
         # bleiben None. Deshalb kurz warten und bei Bedarf einmal erneut
         # versuchen, bevor wir aufgeben.
         time.sleep(self._boot_delay)
-        self._write_command("site")
-        self.site_lon, self.site_lat = self._read_float()
+        self.site_lon, self.site_lat = self._query_float("site")
         if self.site_lon is None or self.site_lat is None:
             logger.warning("Keine Antwort auf Site-Abfrage direkt nach Verbindungsaufbau, versuche erneut...")
             time.sleep(1.0)
-            self._write_command("site")
-            self.site_lon, self.site_lat = self._read_float()
+            self.site_lon, self.site_lat = self._query_float("site")
         logger.info("Mount verbunden (%s): Site LON=%s LAT=%s", port, self.site_lon, self.site_lat)
         atexit.register(self.disconnect)
 
@@ -166,14 +164,22 @@ class Exos2Mount:
                 pass
         self._ser = None
 
-    def _write_command(self, cmd: str, arg1: bytes = b"\x00\x00\x00\x00", arg2: bytes = b"\x00\x00\x00\x00") -> None:
-        if self._ser is None:
-            raise RuntimeError("Montierung nicht verbunden")
+    def _send(self, cmd: str, arg1: bytes, arg2: bytes) -> None:
+        """Reines Senden, OHNE Lock - Aufrufer muss self._lock bereits halten."""
         command = self._PREFIX + self._CMDS[cmd] + arg1 + arg2
         logger.debug('Sende Kommando "%s": %s', cmd, command.hex())
+        self._ser.write(command)
+
+    def _write_command(self, cmd: str, arg1: bytes = b"\x00\x00\x00\x00", arg2: bytes = b"\x00\x00\x00\x00") -> None:
+        """Fire-and-forget-Kommando (goto/sync/stop/park/disc) - erwartet
+        keine Antwort. Läuft trotzdem unter Lock, damit es nicht mitten in
+        die Sende-/Empfangs-Transaktion eines gleichzeitigen _query_float()
+        (z. B. eines parallelen Status-Pollings) hineinplatzt."""
+        if self._ser is None:
+            raise RuntimeError("Montierung nicht verbunden")
         try:
             with self._lock:
-                self._ser.write(command)
+                self._send(cmd, arg1, arg2)
         except Exception as exc:
             self._handle_io_error(exc)
             raise
@@ -181,11 +187,26 @@ class Exos2Mount:
     def _write_float_command(self, cmd: str, arg1: float, arg2: float) -> None:
         self._write_command(cmd, struct.pack("<f", arg1), struct.pack("<f", arg2))
 
-    def _read_float(self) -> tuple[float | None, float | None]:
+    def _query_float(
+        self, cmd: str, arg1: bytes = b"\x00\x00\x00\x00", arg2: bytes = b"\x00\x00\x00\x00"
+    ) -> tuple[float | None, float | None]:
+        """Sendet ein Kommando und liest die zugehörige 13-Byte-Antwort -
+        Senden und Empfangen ATOMAR unter demselben Lock.
+
+        Wichtig: früher waren Senden und Empfangen zwei getrennte Lock-
+        Abschnitte. Bei gleichzeitigen Requests (Status-Polling alle 3s
+        parallel zu manuellen GoTo/Sync/Stop-Klicks - FastAPI bearbeitet
+        Requests aus verschiedenen Threads echt parallel) konnte sich ein
+        anderer Thread zwischen "pos" senden und die Antwort lesen
+        drängeln und die serielle Verbindung durcheinanderbringen. Symptom
+        im Bugreport: Position blieb dauerhaft "-", nur während des
+        Park-Slews kamen (zufällig passende) Updates durch.
+        """
         if self._ser is None:
             raise RuntimeError("Montierung nicht verbunden")
         try:
             with self._lock:
+                self._send(cmd, arg1, arg2)
                 data = self._ser.read(13)
         except Exception as exc:
             self._handle_io_error(exc)
@@ -199,8 +220,7 @@ class Exos2Mount:
     # -- Öffentliche API ------------------------------------------------------
     def get_position(self) -> tuple[float | None, float | None]:
         """Aktuelle Teleskop-Position (RA in Stunden, DEC in Grad)."""
-        self._write_command("pos")
-        return self._read_float()
+        return self._query_float("pos")
 
     def slew_to(self, ra_hours: float, dec_deg: float) -> None:
         """Fährt die angegebene Teleskop-RA/DEC-Position an (GoTo)."""
