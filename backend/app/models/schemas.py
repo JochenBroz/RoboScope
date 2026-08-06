@@ -30,6 +30,12 @@ class CaptureInfo(BaseModel):
     # ihre Position gerade nicht bekannt war.
     scope_ra_hours: float | None = None
     scope_dec_deg: float | None = None
+    # Reale Himmelsposition (J2000) aus einem erfolgreichen Plate-Solve
+    # (siehe astap.py: der WCS-Header wird bei Erfolg ins Original
+    # übernommen). None, solange die Aufnahme noch nicht (erfolgreich)
+    # gelöst wurde.
+    solved_ra_hours: float | None = None
+    solved_dec_deg: float | None = None
 
 
 class PlateSolveResult(BaseModel):

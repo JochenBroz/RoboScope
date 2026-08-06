@@ -26,7 +26,24 @@
     font-size: 15px;
   }
 
-  body { padding: 16px 20px 60px; max-width: 720px; margin: 0 auto; }
+  body { padding: 16px 28px 60px; max-width: 1400px; margin: 0 auto; }
+
+  /* Montierung + Kamera nebeneinander auf breiten Bildschirmen (z. B.
+     MacBook Pro 15"); Montierung braucht weniger Breite als das
+     Kamera-Bild, daher asymmetrische Spalten. Unter 1050px (z. B.
+     halbierter Fensterausschnitt) wieder gestapelt. */
+  .two-col {
+    display: grid;
+    grid-template-columns: minmax(340px, 440px) 1fr;
+    gap: 18px;
+    align-items: start;
+    margin-bottom: 18px;
+  }
+  .two-col section { margin-bottom: 0; }
+  @media (max-width: 1050px) {
+    .two-col { grid-template-columns: 1fr; }
+    .two-col section:first-child { margin-bottom: 18px; }
+  }
 
   h1 {
     font-size: 20px;
@@ -120,7 +137,7 @@
   }
   .preview-box img {
     max-width: 100%;
-    max-height: 420px;
+    max-height: 560px;
     /* Rohbild (grau) in Rottöne wandeln, damit die Nachtsicht nicht zerstört wird */
     filter: grayscale(1) sepia(1) saturate(9) hue-rotate(-53deg) brightness(0.6) contrast(1.15);
   }
@@ -148,6 +165,7 @@
   <h1>RoboScope</h1>
   <div class="subtitle">Kamera- &amp; Montierungssteuerung &middot; Bresser EXOS II + TS-Optics 70/420 ED + ASI178MM</div>
 
+  <div class="two-col">
   <section>
     <h2>Montierung</h2>
     <div class="row">
@@ -224,15 +242,19 @@
       Belichtung umgestellt werden) - bei langer Belichtungszeit lieber kurz
       stoppen, ändern, neu starten.</div>
   </section>
+  </div>
 
   <section>
     <h2>Aufnahmen</h2>
     <table>
       <thead>
-        <tr><th>Zeit (UTC)</th><th>Gain</th><th>Belichtung</th><th>Größe</th><th>Teleskop-RA/DEC</th><th></th></tr>
+        <tr>
+          <th>Zeit (UTC)</th><th>Gain</th><th>Belichtung</th><th>Größe</th>
+          <th>Teleskop-RA/DEC</th><th>Gelöste RA/DEC</th><th></th>
+        </tr>
       </thead>
       <tbody id="captures-body">
-        <tr><td colspan="6" class="muted">noch keine Aufnahmen</td></tr>
+        <tr><td colspan="7" class="muted">noch keine Aufnahmen</td></tr>
       </tbody>
     </table>
     <div id="solve-result" class="hint" style="margin-top:10px;">Noch kein Plate-Solving durchgeführt.</div>
@@ -461,7 +483,7 @@ async function loadCaptures() {
     const captures = await api("/captures");
     const body = document.getElementById("captures-body");
     if (!captures.length) {
-      body.innerHTML = '<tr><td colspan="6" class="muted">noch keine Aufnahmen</td></tr>';
+      body.innerHTML = '<tr><td colspan="7" class="muted">noch keine Aufnahmen</td></tr>';
       return;
     }
     body.innerHTML = "";
@@ -471,12 +493,18 @@ async function loadCaptures() {
         c.scope_ra_hours !== null && c.scope_dec_deg !== null
           ? c.scope_ra_hours.toFixed(3) + "h / " + c.scope_dec_deg.toFixed(2) + "°"
           : '<span class="muted">-</span>';
+      const solvedPos =
+        c.solved_ra_hours !== null && c.solved_dec_deg !== null
+          ? '<span style="color:var(--red-bright)">' + c.solved_ra_hours.toFixed(3) + "h / " +
+            c.solved_dec_deg.toFixed(2) + "°</span>"
+          : '<span class="muted">-</span>';
       tr.innerHTML = `
         <td>${formatTime(c.timestamp)}</td>
         <td>${c.gain}</td>
         <td>${c.exposure_s}s</td>
         <td>${c.width}&times;${c.height}</td>
         <td>${scopePos}</td>
+        <td>${solvedPos}</td>
         <td>
           <button onclick="showPreview('${c.id}')">Anzeigen</button>
           <a href="${API}/captures/${c.id}/fits" style="color:var(--red-dim)">FITS</a>
@@ -501,6 +529,7 @@ async function solveCapture(id) {
         "° &nbsp; Rotation " + r.rotation_deg.toFixed(2) + "° &nbsp; Pixelskala " +
         r.pixel_scale_arcsec.toFixed(2) + '"/px';
       log("Plate-Solve erfolgreich: " + id);
+      await loadCaptures(); // Tabelle direkt mit der gelösten RA/DEC-Spalte aktualisieren
     } else {
       el.textContent = "Plate-Solve " + id + " fehlgeschlagen: " + r.message;
       log("Plate-Solve fehlgeschlagen: " + r.message, true);

@@ -236,6 +236,35 @@ def test_capture_embeds_mount_position_when_connected(client, fake_camera):
         app.dependency_overrides.pop(get_mount, None)
 
 
+def test_solved_coordinates_appear_in_capture_list(client, fake_camera):
+    import backend.app.api.camera as camera_module
+
+    client.post("/api/camera/connect")
+    capture_id = client.post("/api/camera/capture").json()["id"]
+
+    # Simuliert, was astap.solve() bei Erfolg ins Original-FITS schreibt
+    # (siehe platesolve/astap.py, persist_wcs) - hier direkt nachgestellt,
+    # ohne echtes ASTAP zu brauchen.
+    path = camera_module._capture_path(capture_id)
+    with fits.open(path, mode="update") as hdul:
+        hdul[0].header["PLTSOLVD"] = "T"
+        hdul[0].header["CRVAL1"] = 213.915  # entspricht 14.261h
+        hdul[0].header["CRVAL2"] = 19.182
+        hdul.flush()
+
+    listed = next(c for c in client.get("/api/camera/captures").json() if c["id"] == capture_id)
+    assert listed["solved_ra_hours"] == pytest.approx(213.915 / 15.0)
+    assert listed["solved_dec_deg"] == pytest.approx(19.182)
+
+
+def test_unsolved_capture_has_no_solved_coordinates(client, fake_camera):
+    client.post("/api/camera/connect")
+    capture_id = client.post("/api/camera/capture").json()["id"]
+    listed = next(c for c in client.get("/api/camera/captures").json() if c["id"] == capture_id)
+    assert listed["solved_ra_hours"] is None
+    assert listed["solved_dec_deg"] is None
+
+
 def test_capture_with_mount_connected_but_no_position_yet(client, fake_camera):
     class FakeConnectedMountNoFix:
         is_connected = True

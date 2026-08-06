@@ -61,6 +61,7 @@ def _read_capture_info(capture_id: str) -> CaptureInfo:
     if not path.exists():
         raise HTTPException(status_code=404, detail="Aufnahme nicht gefunden")
     header = fits.getheader(path)
+    solved = str(header.get("PLTSOLVD", "")).strip().upper() in ("T", "TRUE", "1")
     return CaptureInfo(
         id=capture_id,
         gain=int(header.get("GAIN", 0)),
@@ -70,6 +71,8 @@ def _read_capture_info(capture_id: str) -> CaptureInfo:
         height=int(header.get("NAXIS2", 0)),
         scope_ra_hours=float(header["SCOPERA"]) if "SCOPERA" in header else None,
         scope_dec_deg=float(header["SCOPEDEC"]) if "SCOPEDEC" in header else None,
+        solved_ra_hours=(float(header["CRVAL1"]) / 15.0) % 24.0 if solved and "CRVAL1" in header else None,
+        solved_dec_deg=float(header["CRVAL2"]) if solved and "CRVAL2" in header else None,
     )
 
 
