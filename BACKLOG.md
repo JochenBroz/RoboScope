@@ -53,22 +53,27 @@
       `astap_cli -f ... -r ... -fov ... -update` auf, liest Lösung aus dem
       von ASTAP aktualisierten FITS-Header: PLTSOLVD/CRVAL1/CRVAL2/CROTA2/
       CDELT1/2 - Standard-WCS-Schlüssel statt der undokumentierten .ini-Datei.
-      Arbeitet auf einer temporären Kopie, Original-Aufnahme bleibt
-      unverändert. Bildfeld (-fov) wird aus Brennweite + Sensorgröße des
-      aktiven Profils berechnet (`fov_from_profile()`), da unsere FITS-
+      Arbeitet zuerst auf einer temporären Kopie (Original bleibt bei einem
+      Fehlschlag unangetastet), übernimmt den gelösten WCS-Header bei Erfolg
+      aber ins Original in `data/captures/` (`persist_wcs=True`), damit die
+      Aufnahme später auch in anderer Software mit bekannter Himmelsposition
+      geöffnet werden kann. Bildfeld (-fov) wird aus Brennweite + Sensorgröße
+      des aktiven Profils berechnet (`fov_from_profile()`), da unsere FITS-
       Header keine FOCALLEN/XPIXSZ-Angaben enthalten. RA/DEC-Suchhinweise
       (-ra/-spd) bewusst nicht gesetzt: die reale Himmelsposition ist ja
-      gerade das, was erst noch bestimmt werden soll (blinde Spiralsuche
-      innerhalb `platesolve.search_radius_deg`, Default 60°).
+      gerade das, was erst noch bestimmt werden soll (echter Ganzer-Himmel-
+      Blindsolve, Suchradius `platesolve.search_radius_deg` > 180°, Default
+      200° - ein "kleinerer" Radius ist ohne RA/DEC-Hinweis laut ASTAP-Doku
+      KEIN Blindsolve, sondern sucht nur um eine bedeutungslose Default-
+      Position; das war der Bug beim allerersten Feldtest).
 - [x] Testaufnahme → Plate-Solve → Ergebnis im Web-Interface anzeigen
       (`POST /api/camera/captures/{id}/solve`, "Solve"-Button in der
       Aufnahmenliste, Ergebnis-Panel darunter zeigt RA/DEC/Rotation/
       Pixelskala oder die Fehlermeldung)
-- [ ] Mit echter Hardware/ASTAP-Installation getestet – noch offen: astap_cli
-      lokal installieren (siehe config/telescopes.example.yaml, Pfad in
-      `platesolve.executable` eintragen) + Sterndatenbank (z. B. G17 oder D50
-      für unser 70/420 ED, siehe www.hnsky.org/astap.htm), dann mit einer
-      echten Aufnahme durchtesten
+- [x] Mit echter Hardware/ASTAP-Installation getestet (astap_cli auf dem
+      MacBook installiert, D50-Sterndatenbank) – erster echter Feldtest
+      erfolgreich: Aufnahme in Richtung Arcturus gelöst (RA 14.22h, DEC
+      +24.9°, Rotation -0.29°, Pixelskala 1.17"/px)
 
 ## Phase 4 – RoboScope-Kalibrierung (Kernfeature)
 - [ ] Koordinatentransformationen: Alt/Az ⟷ RA/DEC für Standort + Zeitpunkt

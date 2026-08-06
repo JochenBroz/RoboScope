@@ -32,8 +32,17 @@ hnsky.org, Stand 2026.07):
 Exitcodes: 0 = gelöst, 1 = keine Lösung, 2 = zu wenige Sterne erkannt,
 16 = Fehler beim Lesen des Bildes, 32/33 = Sterndatenbank fehlt/fehlerhaft.
 
-Wir arbeiten immer auf einer temporären Kopie des FITS-Bilds, damit -update
-nicht die Original-Aufnahme in data/captures/ verändert.
+Wir lassen ASTAP immer zuerst auf einer temporären Kopie des FITS-Bilds
+arbeiten (nicht direkt auf der Original-Aufnahme in data/captures/), damit
+bei einem Fehlschlag (falscher Suchradius, zu wenige Sterne, ASTAP-Absturz
+o.ä.) garantiert nichts am Original kaputtgeht. Bei Erfolg wird die gelöste
+Kopie (inkl. dem von ASTAP per -update eingetragenen WCS-Header) anschließend
+über die Original-Aufnahme kopiert (siehe `persist_wcs`, Default an) - die
+Pixel-Daten bleiben dabei unverändert, es kommen nur die WCS-Schlüssel
+(CTYPE1/2, CRVAL1/2, CRPIX1/2, CD-Matrix bzw. CDELT+CROTA, PLTSOLVD) hinzu.
+So lässt sich die Aufnahme später in jeder WCS-fähigen Software (DS9,
+PixInsight, Aladin, ...) direkt mit korrekter Himmelsposition öffnen, ohne
+erneut lösen zu müssen.
 
 RA/DEC-Hinweise (-ra/-spd) übergeben wir bewusst NICHT: die tatsächliche
 Himmelsposition ist ja gerade das, was das RoboScope-Kalibrierverfahren erst
@@ -101,8 +110,15 @@ def solve(
     search_radius_deg: float = 200.0,
     fov_deg: float | None = None,
     timeout_s: float = 400.0,
+    persist_wcs: bool = True,
 ) -> SolveResult:
-    """Löst ein FITS-Bild lokal mit ASTAP."""
+    """Löst ein FITS-Bild lokal mit ASTAP.
+
+    Bei Erfolg wird (wenn `persist_wcs`, Default True) der von ASTAP
+    aktualisierte WCS-Header in die Original-Datei unter `fits_path`
+    übernommen - siehe Moduldoc. Bei einem Fehlschlag bleibt die
+    Original-Datei in jedem Fall unverändert.
+    """
     src = Path(fits_path)
     if not src.exists():
         return SolveResult(success=False, message=f"Datei nicht gefunden: {fits_path}")
@@ -146,6 +162,12 @@ def solve(
             pixel_scale_deg = abs(float(header.get("CDELT2", header.get("CDELT1", 0.0))))
         except (KeyError, ValueError) as exc:
             return SolveResult(success=False, message=f"Lösung im Header nicht auswertbar: {exc}")
+
+        if persist_wcs:
+            # Header erfolgreich gelesen -> die gelöste Kopie (Pixel-Daten
+            # identisch zum Original, nur der Header hat jetzt zusätzlich
+            # die WCS-Schlüssel) über die Original-Aufnahme kopieren.
+            shutil.copy2(work_path, src)
 
         return SolveResult(
             success=True,

@@ -70,13 +70,28 @@ def test_solve_success(tmp_path, sample_fits):
     assert result.rotation_deg == pytest.approx(1.5)
     assert result.pixel_scale_arcsec == pytest.approx(0.0005 * 3600.0)
 
-    # Original-FITS darf durch -update NICHT verändert worden sein - wir
-    # arbeiten auf einer temporären Kopie.
+    # Bei Erfolg soll der WCS-Header ins Original übernommen werden, damit
+    # die Aufnahme später auch in anderer Software mit bekannter
+    # Himmelsposition geöffnet werden kann (siehe astap.py-Moduldoc).
+    original_header = fits.getheader(sample_fits)
+    assert str(original_header["PLTSOLVD"]).strip().upper() == "T"
+    assert original_header["CRVAL1"] == pytest.approx(83.633083)
+    # Pixel-Daten müssen dabei unverändert bleiben (Header-Update, kein Neuschrieb der Daten).
+    assert original_header["GAIN"] == 250
+
+
+def test_solve_persist_wcs_can_be_disabled(tmp_path, sample_fits):
+    fake = tmp_path / "fake_astap_cli.py"
+    _write_fake_astap(fake, exit_code=0, write_solution=True)
+
+    result = astap.solve(str(sample_fits), executable=str(fake), persist_wcs=False)
+
+    assert result.success is True
     original_header = fits.getheader(sample_fits)
     assert "PLTSOLVD" not in original_header
 
 
-def test_solve_no_solution_found(tmp_path, sample_fits):
+def test_solve_no_solution_found_leaves_original_untouched(tmp_path, sample_fits):
     fake = tmp_path / "fake_astap_cli.py"
     _write_fake_astap(fake, exit_code=1, write_solution=False)
 
@@ -84,6 +99,8 @@ def test_solve_no_solution_found(tmp_path, sample_fits):
 
     assert result.success is False
     assert "keine Lösung" in result.message
+    original_header = fits.getheader(sample_fits)
+    assert "PLTSOLVD" not in original_header
 
 
 def test_solve_executable_not_found(sample_fits):
