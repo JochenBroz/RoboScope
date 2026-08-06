@@ -47,6 +47,31 @@ class PlateSolveResult(BaseModel):
     message: str = ""
 
 
+class CalibrationSampleInfo(BaseModel):
+    """Eine Aufnahme, die als RoboScope-Kalibrierpunkt taugt (Teleskop-RA/DEC
+    UND eine erfolgreiche Plate-Solve-Lösung sind vorhanden)."""
+
+    capture_id: str
+    timestamp: str
+    scope_ra_hours: float
+    scope_dec_deg: float
+    solved_ra_hours: float
+    solved_dec_deg: float
+
+
+class CalibrationResult(BaseModel):
+    rotation_matrix: list[list[float]]
+    n_samples: int
+    rms_error_deg: float
+    pole_error_alt_deg: float
+    pole_error_az_deg: float
+    ra_offset_hours: float
+    site_latitude_deg: float
+    site_longitude_deg: float
+    fitted_at_utc: str
+    sample_capture_ids: list[str] = []
+
+
 class MountStatus(BaseModel):
     connected: bool
     ra_hours: float | None = None

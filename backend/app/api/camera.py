@@ -141,10 +141,13 @@ def capture(cam: AsiCamera = Depends(get_camera), mount: Exos2Mount = Depends(ge
     return _read_capture_info(capture_id)
 
 
+def _list_capture_ids() -> list[str]:
+    return sorted((p.stem for p in CAPTURES_DIR.glob("*.fits")), reverse=True)
+
+
 @router.get("/captures", response_model=list[CaptureInfo])
 def list_captures():
-    ids = sorted((p.stem for p in CAPTURES_DIR.glob("*.fits")), reverse=True)
-    return [_read_capture_info(cid) for cid in ids]
+    return [_read_capture_info(cid) for cid in _list_capture_ids()]
 
 
 @router.delete("/captures/{capture_id}")

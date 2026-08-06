@@ -85,17 +85,51 @@
       der Rohstoff für die Ausgleichsrechnung unten. Für die manuell
       gesammelten ersten Kalibrierpunkte (Feldtest siehe Phase 3) reicht das
       schon aus, ganz ohne automatisierten Kalibrier-Workflow.
-- [ ] Koordinatentransformationen: Alt/Az ⟷ RA/DEC für Standort + Zeitpunkt
-      (astropy)
-- [ ] Ablauf „Kalibrierserie“: mehrere Testaufnahmen in unterschiedliche
-      Teleskop-RA/DEC-Richtungen, je Aufnahme Plate-Solving → reale RA/DEC
-- [ ] Aus (Teleskop-RA/DEC, reale RA/DEC, Zeit, Standort)-Tupeln die
-      Achsausrichtung der Montierung (Polhöhe/Azimut-Fehler) und den
-      RA/DEC-Nullpunkt-Offset schätzen (Ausgleichsrechnung)
-- [ ] Kalibrierergebnis speichern (`data/calibration/`), im Web-Interface
-      anzeigen, erneut kalibrieren können
+- [x] Koordinatentransformationen: Alt/Az ⟷ RA/DEC für Standort + Zeitpunkt
+      (astropy) - `backend/app/astro/coordinates.py` (`radec_to_altaz`,
+      `altaz_to_radec`, plus Alt/Az⟷Einheitsvektor-Helfer für die
+      Rotationsschätzung), `backend/app/astro/site.py` (EarthLocation aus
+      Config, Zeitstempel-Parsing). astropys automatischer IERS-Tabellen-
+      Download ist deaktiviert (`astro/__init__.py`) - Genauigkeit reicht
+      für unsere Zwecke bei weitem, spart einen Netzwerk-Zugriff beim Start
+      (wichtig für den späteren Raspberry-Pi-Betrieb ohne verlässliches Netz).
+- [x] Aus (Teleskop-RA/DEC, reale RA/DEC, Zeit)-Tupeln die Achsausrichtung
+      der Montierung + RA-Nullpunkt-Offset schätzen (Ausgleichsrechnung) -
+      `backend/app/calibration/roboscope.py`. Konkrete Parametrisierung
+      (war laut docs/roboscope_algorithm.md ein offener Punkt): generische
+      3D-Rotationsschätzung zwischen "Teleskop-Alt/Az" (Montierungs-Rohwerte
+      naiv wie echte RA/DEC durch dieselbe astropy-Transformation gejagt)
+      und echtem Alt/Az, per Kabsch/Wahba-Algorithmus (SVD, least-squares
+      über Rotationen) - siehe ausführliche Herleitung im Moduldocstring.
+      Für die Rückgewinnung mit synthetischen Daten (bekannte Fehlstellung
+      rein, exakt wiedergefunden raus) in `test_calibration_roboscope.py`
+      verifiziert - ohne diese Art Test wäre bei der Sphärentrigonometrie
+      ein Vorzeichen-/Konventionsfehler kaum auszuschließen gewesen.
+      Liefert sowohl die kompakte Rotationsmatrix (für `scope_to_real()`/
+      `real_to_scope()`, Grundlage für Phase 5) als auch eine
+      menschenlesbare Zerlegung (Polhöhen-/Azimutfehler der Achse,
+      RA-Nullpunkt-Offset, RMS-Abweichung).
+- [x] Kalibrierergebnis speichern (`data/calibration/model.json`), im
+      Web-Interface anzeigen, erneut kalibrieren können - Endpunkte
+      `GET /api/calibration/samples` (welche Aufnahmen taugen als
+      Kalibrierpunkt: Teleskop-RA/DEC + erfolgreicher Solve vorhanden),
+      `POST /api/calibration/fit` (nutzt alle tauglichen Aufnahmen, oder
+      eine per `capture_ids` eingeschränkte Auswahl), `GET
+      /api/calibration/result`. Neue Sektion "RoboScope-Kalibrierung" im
+      Web-Interface (Anzahl tauglicher Punkte, "Kalibrierung berechnen"-
+      Button, Ergebnisanzeige).
+- [ ] Automatisierter Kalibrier-Workflow: Montierung fährt selbständig eine
+      Serie von Richtungen an, fotografiert, löst - aktuell müssen die
+      Kalibrieraufnahmen noch manuell (GoTo + Aufnehmen + Solve pro
+      Richtung) gesammelt werden, das Fitten selbst ist aber schon
+      automatisch (ein Klick über alle tauglichen Aufnahmen)
 - [ ] Automatische Auswahl sinnvoller Kalibrier-Richtungen (Verteilung am
-      Himmel, Vermeidung von Horizontnähe/Bäumen etc.)
+      Himmel, Vermeidung von Horizontnähe/Bäumen etc.) - hängt am obigen
+      automatisierten Workflow
+- [ ] Mit echten Kalibrierdaten (nicht nur synthetisch) verifiziert - der
+      heutige Arcturus-Feldtest (Phase 3) liefert erst einen einzigen
+      Punkt; für einen echten Fit fehlen noch mindestens 2 weitere, gut
+      über den Himmel verteilte Aufnahmen
 
 ## Phase 5 – GoTo auf Basis der Kalibrierung
 - [ ] Zielobjekt (RA/DEC oder Katalogname) → aktuelle Alt/Az für Standort/Zeit

@@ -260,11 +260,26 @@
     <div id="solve-result" class="hint" style="margin-top:10px;">Noch kein Plate-Solving durchgeführt.</div>
   </section>
 
+  <section>
+    <h2>RoboScope-Kalibrierung</h2>
+    <div class="row">
+      <span id="calib-samples-count" class="muted">lade...</span>
+      <button id="btn-calibrate" class="primary" onclick="runCalibration()">Kalibrierung berechnen</button>
+    </div>
+    <div id="calib-result" class="hint">Noch keine Kalibrierung berechnet.</div>
+    <div class="hint">Nutzt alle Aufnahmen, die sowohl eine Teleskop-RA/DEC (Montierung beim
+      Capture verbunden) als auch eine erfolgreiche Plate-Solve-Lösung haben. Mindestens 3
+      Punkte nötig, für ein robustes Ergebnis 6+ gut über den Himmel verteilte. Polfehler
+      "Höhe" &gt; 0 heißt: Achse zeigt zu hoch; "Azimut" &gt; 0 heißt: Achse zeigt zu weit
+      östlich der wahren Nordrichtung.</div>
+  </section>
+
   <div id="log"></div>
 
 <script>
 const API = "/api/camera";
 const MOUNT_API = "/api/mount";
+const CALIB_API = "/api/calibration";
 
 function log(msg, isError) {
   const el = document.getElementById("log");
@@ -289,6 +304,10 @@ function api(path, options) {
 
 function mountApi(path, options) {
   return apiCall(MOUNT_API, path, options);
+}
+
+function calibApi(path, options) {
+  return apiCall(CALIB_API, path, options);
 }
 
 function jsonPost(body) {
@@ -530,6 +549,7 @@ async function solveCapture(id) {
         r.pixel_scale_arcsec.toFixed(2) + '"/px';
       log("Plate-Solve erfolgreich: " + id);
       await loadCaptures(); // Tabelle direkt mit der gelösten RA/DEC-Spalte aktualisieren
+      refreshCalibrationSamples(); // die Aufnahme könnte jetzt als Kalibrierpunkt taugen
     } else {
       el.textContent = "Plate-Solve " + id + " fehlgeschlagen: " + r.message;
       log("Plate-Solve fehlgeschlagen: " + r.message, true);
@@ -537,6 +557,51 @@ async function solveCapture(id) {
   } catch (e) {
     el.textContent = "Plate-Solve " + id + " fehlgeschlagen.";
     log("Plate-Solve fehlgeschlagen: " + e.message, true);
+  }
+}
+
+async function refreshCalibrationSamples() {
+  const el = document.getElementById("calib-samples-count");
+  try {
+    const samples = await calibApi("/samples");
+    const enough = samples.length >= 3;
+    el.innerHTML =
+      samples.length + " taugliche Aufnahme(n)" +
+      (enough ? "" : ' <span style="color:var(--red-bright)">(mindestens 3 nötig)</span>');
+    document.getElementById("btn-calibrate").disabled = !enough;
+  } catch (e) {
+    el.textContent = "Fehler: " + e.message;
+  }
+}
+
+function showCalibrationResult(r) {
+  const el = document.getElementById("calib-result");
+  el.innerHTML =
+    r.n_samples + " Punkte &middot; Polfehler: Höhe " + r.pole_error_alt_deg.toFixed(3) +
+    "°, Azimut " + r.pole_error_az_deg.toFixed(3) + "° &middot; RA-Nullpunkt-Offset " +
+    r.ra_offset_hours.toFixed(4) + "h &middot; RMS-Abweichung " +
+    (r.rms_error_deg * 3600).toFixed(1) + '" &middot; berechnet ' + formatTime(r.fitted_at_utc);
+}
+
+async function loadCalibrationResult() {
+  try {
+    showCalibrationResult(await calibApi("/result"));
+  } catch (e) {
+    // 404 = noch nie kalibriert - kein Fehler, Standardtext bleibt stehen
+  }
+}
+
+async function runCalibration() {
+  const btn = document.getElementById("btn-calibrate");
+  btn.disabled = true;
+  try {
+    const r = await calibApi("/fit", { method: "POST" });
+    showCalibrationResult(r);
+    log("Kalibrierung berechnet: " + r.n_samples + ' Punkte, RMS ' + (r.rms_error_deg * 3600).toFixed(1) + '"');
+  } catch (e) {
+    log("Kalibrierung fehlgeschlagen: " + e.message, true);
+  } finally {
+    await refreshCalibrationSamples();
   }
 }
 
@@ -549,6 +614,7 @@ async function deleteCapture(id) {
       updateImageDisplay();
     }
     await loadCaptures();
+    await refreshCalibrationSamples();
     log("Aufnahme " + id + " gelöscht.");
   } catch (e) {
     log("Löschen fehlgeschlagen: " + e.message, true);
@@ -675,6 +741,8 @@ async function nudge(dra_deg, ddec_deg) {
 refreshStatus();
 loadCaptures();
 refreshMountStatus();
+refreshCalibrationSamples();
+loadCalibrationResult();
 setInterval(refreshStatus, 4000);
 setInterval(refreshMountStatus, 3000);
 </script>
