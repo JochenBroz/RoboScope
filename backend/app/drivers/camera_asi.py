@@ -7,15 +7,25 @@ Flask, keine automatische Verbindung beim Import. Speichert Aufnahmen als
 FITS (RAW) statt PNG, damit sie unverändert weiterverarbeitet werden können
 (Plate-Solving, Download).
 
-Die native ASI-SDK-Bibliothek liegt in backend/app/drivers/vendor/libASI/
-(aus dem Exos2-Repo übernommen). Für andere Betriebssysteme/Architekturen
-ggf. passende libASICamera2.so gegen die dort liegende austauschen.
+Die native ASI-SDK-Bibliothek liegt in backend/app/drivers/vendor/libASI/.
+Aus dem Exos2-Repo (Raspberry Pi/Linux) ist nur libASICamera2.so dabei. Für
+macOS (Laptop-Entwicklung) fehlt die Datei bewusst, da ZWO sie nicht frei
+redistribuierbar über GitHub o. ä. anbietet – siehe Fehlermeldung beim
+Verbinden bzw. README-Hinweis für den Download-Link und wo die Datei
+abzulegen ist.
+
+Pfad-Auflösung (erster Treffer gewinnt):
+  1. explizit übergebener `lib_path`
+  2. Umgebungsvariable ASI_SDK_LIB_PATH
+  3. backend/app/drivers/vendor/libASI/<plattformspezifischer Dateiname>
+  4. ein paar gängige Systempfade (Homebrew, /usr/local/lib)
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import platform
 import threading
 from datetime import datetime, timezone
 
@@ -26,11 +36,49 @@ from astropy.io import fits
 logger = logging.getLogger(__name__)
 
 _VENDOR_LIB_DIR = os.path.join(os.path.dirname(__file__), "vendor", "libASI")
-_DEFAULT_LIB_PATH = os.path.join(_VENDOR_LIB_DIR, "libASICamera2.so")
+
+_LIB_FILENAMES = {
+    "Darwin": "libASICamera2.dylib",
+    "Linux": "libASICamera2.so",
+    "Windows": "ASICamera2.dll",
+}
+
+
+def _candidate_lib_paths() -> list[str]:
+    filename = _LIB_FILENAMES.get(platform.system(), "libASICamera2.so")
+    candidates = [
+        os.environ.get("ASI_SDK_LIB_PATH"),
+        os.path.join(_VENDOR_LIB_DIR, filename),
+        f"/opt/homebrew/lib/{filename}",
+        f"/usr/local/lib/{filename}",
+    ]
+    return [c for c in candidates if c]
+
+
+def resolve_lib_path() -> str:
+    """Sucht die native ASI-SDK-Bibliothek an den bekannten Orten.
+
+    Wirft FileNotFoundError mit einer Anleitung, falls nichts gefunden wird.
+    """
+    candidates = _candidate_lib_paths()
+    for path in candidates:
+        if os.path.exists(path):
+            return path
+    searched = "\n  - ".join(candidates)
+    raise FileNotFoundError(
+        "ASI-SDK-Bibliothek nicht gefunden. Gesucht an:\n  - "
+        f"{searched}\n\n"
+        "Download: https://download.astronomy-imaging-camera.com/download/asi-camera-sdk-linux-mac/\n"
+        "(ZIP enthält je Plattform einen lib/-Ordner, z. B. lib/mac/libASICamera2.dylib "
+        "bzw. für Apple Silicon eine arm64-Variante ab SDK-Version 1.4x.)\n"
+        f"Datei nach {os.path.join(_VENDOR_LIB_DIR, _LIB_FILENAMES.get(platform.system(), 'libASICamera2.so'))} "
+        "kopieren, oder Pfad über die Umgebungsvariable ASI_SDK_LIB_PATH setzen.\n"
+        "Auf Apple Silicon zusätzlich 'brew install libusb' (wird von der SDK-Lib benötigt)."
+    )
 
 
 class AsiCamera:
-    def __init__(self, lib_path: str = _DEFAULT_LIB_PATH, camera_index: int = 0):
+    def __init__(self, lib_path: str | None = None, camera_index: int = 0):
         self._lib_path = lib_path
         self._camera_index = camera_index
         self._camera: asi.Camera | None = None
@@ -41,7 +89,7 @@ class AsiCamera:
     # -- Verbindung -------------------------------------------------------
     def connect(self) -> None:
         if asi.zwolib is None:
-            asi.init(self._lib_path)
+            asi.init(self._lib_path or resolve_lib_path())
         if asi.get_num_cameras() == 0:
             raise RuntimeError("Keine ASI-Kamera gefunden (USB-Verbindung prüfen)")
         self._camera = asi.Camera(self._camera_index)
