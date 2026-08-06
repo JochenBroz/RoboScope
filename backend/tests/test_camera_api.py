@@ -18,10 +18,12 @@ from backend.app.main import app
 class FakeAsiCamera:
     """Erfüllt dieselbe Schnittstelle wie AsiCamera, ohne Hardware/SDK."""
 
-    def __init__(self):
+    def __init__(self, max_captures: int | None = None):
         self._connected = False
         self.gain = 250
         self.exposure_s = 2.0
+        self._max_captures = max_captures
+        self._capture_count = 0
 
     def connect(self) -> None:
         self._connected = True
@@ -40,6 +42,11 @@ class FakeAsiCamera:
         self.exposure_s = exposure_s
 
     def capture(self) -> np.ndarray:
+        self._capture_count += 1
+        if self._max_captures is not None and self._capture_count > self._max_captures:
+            # Simuliert das Ende eines (Test-)Streams, damit der MJPEG-
+            # Generator in Tests nicht endlos weiterläuft.
+            raise RuntimeError("Testreihe beendet")
         rng = np.random.default_rng(42)
         return rng.integers(0, 65535, size=(64, 48), dtype=np.uint16)
 
@@ -121,3 +128,28 @@ def test_full_cycle(client, fake_camera):
 def test_unknown_capture_returns_404(client, fake_camera):
     resp = client.get("/api/camera/captures/does-not-exist/fits")
     assert resp.status_code == 404
+
+
+def test_live_view_without_connection_fails(client, fake_camera):
+    resp = client.get("/api/camera/live")
+    assert resp.status_code == 409
+
+
+def test_live_view_streams_mjpeg_frames(client, monkeypatch, tmp_path):
+    import backend.app.api.camera as camera_module
+
+    monkeypatch.setattr(camera_module, "CAPTURES_DIR", tmp_path)
+    fake = FakeAsiCamera(max_captures=3)
+    fake.connect()
+    app.dependency_overrides[get_camera] = lambda: fake
+    try:
+        resp = client.get("/api/camera/live")
+        assert resp.status_code == 200
+        assert resp.headers["content-type"] == "multipart/x-mixed-replace; boundary=frame"
+        # Generator läuft bis FakeAsiCamera.capture() nach 3 Frames abbricht
+        # (simuliert Stream-Ende) -> Response muss trotzdem sauber durchlaufen.
+        body = resp.content
+        assert body.count(b"--frame\r\n") == 3
+        assert b"Content-Type: image/jpeg" in body
+    finally:
+        app.dependency_overrides.pop(get_camera, None)

@@ -15,11 +15,10 @@
 - [x] Vorschau anzeigen (`GET /api/camera/captures/{id}/preview`, Perzentil-Stretch aus FITS)
 - [x] Aufnahme als FITS (RAW) downloadbar machen (`GET /api/camera/captures/{id}/fits`)
 - [x] Liste bisheriger Aufnahmen (`GET /api/camera/captures`)
-- [ ] Echte Live-Vorschau (kontinuierlicher Stream, z. B. MJPEG wie im alten
-      `asi_server.py` `/asi/seek`) – bisher nur Einzelbild-Vorschau nach
-      Aufnahme
-- [ ] Noch nicht mit echter Hardware getestet (Tests laufen bisher nur gegen
-      eine Fake-Kamera, siehe backend/tests/test_camera_api.py)
+- [x] Live-Vorschau zum Fokussieren (`GET /api/camera/live`, MJPEG-Stream,
+      wie im alten `asi_server.py` `/asi/seek`, nutzt aktuelle
+      Gain/Belichtungs-Einstellungen)
+- [x] Mit echter Hardware getestet (ASI178MM, Connect/Capture/Live laufen)
 
 ## Phase 2 – Montierungssteuerung (Basis)
 - [ ] Verbindung zur EXOS II per USB (aus Exos2-Repo übernehmen)
