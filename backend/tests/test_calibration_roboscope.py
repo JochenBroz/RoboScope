@@ -95,6 +95,8 @@ def test_fit_recovers_known_pole_error_and_offset():
     assert model.pole_error_az_deg == pytest.approx(known_pole_az_error, abs=1e-4)
     assert model.ra_offset_hours == pytest.approx(known_ra_offset_hours, abs=1e-4)
     assert model.sample_capture_ids == [f"sample_{i}" for i in range(len(REAL_POSITIONS))]
+    assert len(model.sample_residuals_arcsec) == len(REAL_POSITIONS)
+    assert all(r < 0.01 for r in model.sample_residuals_arcsec)  # synthetische Daten sind exakt
 
 
 def test_scope_to_real_and_back_round_trip():

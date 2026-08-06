@@ -85,6 +85,14 @@ class CalibrationModel:
     site_longitude_deg: float
     fitted_at_utc: str
     sample_capture_ids: list[str] = field(default_factory=list)
+    # Abweichung jedes einzelnen Kalibrierpunkts vom gemeinsam gefitteten
+    # Modell (Bogensekunden), gleiche Reihenfolge wie sample_capture_ids.
+    # Hilft zu unterscheiden: EIN Ausreißer (z. B. Aufnahme während die
+    # Montierung nach dem GoTo noch nicht eingeschwungen war) vs. überall
+    # ähnlich große Abweichung (spricht für echte mechanische Unzuläng-
+    # lichkeiten der Montierung wie Konusfehler/Schneckenfehler, die ein
+    # einzelnes starres Rotationsmodell grundsätzlich nicht auffangen kann).
+    sample_residuals_arcsec: list[float] = field(default_factory=list)
 
     def _r(self) -> np.ndarray:
         return np.array(self.rotation_matrix)
@@ -119,6 +127,7 @@ class CalibrationModel:
             "site_longitude_deg": self.site_longitude_deg,
             "fitted_at_utc": self.fitted_at_utc,
             "sample_capture_ids": self.sample_capture_ids,
+            "sample_residuals_arcsec": self.sample_residuals_arcsec,
         }
 
     @classmethod
@@ -231,6 +240,12 @@ def fit_calibration(samples: list[CalibrationSample], location: EarthLocation) -
     r_remainder = r_tilt.T @ r
     ra_offset_deg = _rotation_angle_about_axis_deg(r_remainder, v_true_pole)
 
+    # sample_capture_ids und sample_residuals_arcsec müssen exakt parallel
+    # bleiben (gleicher Filter, gleiche Reihenfolge) - sonst würde die
+    # Zuordnung "welcher Punkt hat welche Abweichung" in der Anzeige
+    # verrutschen.
+    ids_with_residuals = [(s.capture_id, res) for s, res in zip(samples, residual_deg) if s.capture_id]
+
     return CalibrationModel(
         rotation_matrix=r.tolist(),
         n_samples=len(samples),
@@ -241,5 +256,6 @@ def fit_calibration(samples: list[CalibrationSample], location: EarthLocation) -
         site_latitude_deg=float(lat),
         site_longitude_deg=float(location.lon.deg),
         fitted_at_utc=datetime.now(timezone.utc).isoformat(),
-        sample_capture_ids=[s.capture_id for s in samples if s.capture_id],
+        sample_capture_ids=[cid for cid, _ in ids_with_residuals],
+        sample_residuals_arcsec=[res * 3600.0 for _, res in ids_with_residuals],
     )
