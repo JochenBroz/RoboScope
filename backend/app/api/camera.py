@@ -154,6 +154,7 @@ def solve_capture(capture_id: str):
         executable=cfg.platesolve.executable,
         search_radius_deg=cfg.platesolve.search_radius_deg,
         fov_deg=fov_deg,
+        timeout_s=cfg.platesolve.timeout_s,
     )
     return PlateSolveResult(**asdict(result))
 

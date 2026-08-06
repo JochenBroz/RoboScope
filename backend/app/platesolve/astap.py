@@ -10,9 +10,14 @@ allgemein üblich ist (z. B. auch von N.I.N.A., KStars/Ekos etc. so genutzt).
 CLI-Optionen laut `astap_cli -h` (astap-command-line, Quelle: Han Kleijn /
 hnsky.org, Stand 2026.07):
   -f <file>       Eingabebild (fits/tiff/png/jpg)
-  -r <deg>        Suchradius um die (falls angegeben) RA/DEC-Schätzung, in
-                   Grad. Ohne -ra/-spd durchsucht ASTAP den ganzen Himmel
-                   spiralförmig bis zu diesem Radius ("blind solve").
+  -r <deg>        Suchradius in Grad. WICHTIG (Quelle: CCDciel-Doku, siehe
+                   ap-i.net): ohne -ra/-spd verankert ASTAP die Spiralsuche
+                   an einer internen Default-Position - ein "kleiner" Radius
+                   ist dann KEIN echter Ganzer-Himmel-Blindsolve, sondern
+                   sucht nur in der Nähe dieser (für uns bedeutungslosen)
+                   Default-Position. Ein echter Blindsolve über den ganzen
+                   Himmel wird laut Doku erst mit Radius > 180° ausgelöst
+                   (siehe PlatesolveConfig.search_radius_deg, Default 200).
   -fov <deg>      Bildfeld-Höhe in Grad - hilft enorm bei der Konvergenz,
                    da unsere FITS-Header keine FOCALLEN/XPIXSZ-Angaben
                    enthalten, aus denen ASTAP das sonst selbst berechnen
@@ -88,9 +93,14 @@ def fov_from_profile(profile) -> float | None:
 def solve(
     fits_path: str,
     executable: str = "astap",
-    search_radius_deg: float = 60.0,
+    # ACHTUNG: ohne -ra/-spd-Hinweis (siehe Moduldoc) ist ein Radius <= 180°
+    # KEIN echter Ganzer-Himmel-Blindsolve, sondern sucht nur um eine
+    # ASTAP-interne Default-Position - die hat nichts mit unserer echten
+    # Zielrichtung zu tun. Für first-light/unkalibrierte Aufnahmen daher
+    # > 180° verwenden (siehe PlatesolveConfig.search_radius_deg, Default 200).
+    search_radius_deg: float = 200.0,
     fov_deg: float | None = None,
-    timeout_s: float = 120.0,
+    timeout_s: float = 400.0,
 ) -> SolveResult:
     """Löst ein FITS-Bild lokal mit ASTAP."""
     src = Path(fits_path)

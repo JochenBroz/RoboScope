@@ -56,5 +56,9 @@ platesolve:
   # steigende Sterndichte/Downloadgröße). D50 ist ein guter Standard-
   # Kompromiss, bei unzuverlässigem Solving auf D80 wechseln.
   executable: /Applications/astap.app/Contents/MacOS/astap_cli
+  # search_radius_deg und timeout_s haben sinnvolle Defaults in config.py
+  # (200° / 400s) - siehe dortigen Kommentar, warum ein "kleiner" Radius
+  # ohne RA/DEC-Schätzung KEIN echter Blindsolve ist. Hier nur bei Bedarf
+  # überschreiben.
   # Suchradius in Grad für die Blind-Solve-Suche (siehe astap.py)
   search_radius_deg: 60.0
