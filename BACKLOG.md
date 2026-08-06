@@ -52,7 +52,9 @@
 - [ ] Optional: Verifikation nach GoTo per erneutem Plate-Solve (Ziel im Feld?)
 
 ## Phase 6 – Web-Interface
-- [ ] Kamerasteuerung (Gain, Belichtung, Aufnahme, Vorschau, FITS-Download)
+- [x] Grundgerüst: FastAPI liefert `frontend/index.html` unter `/` mit aus,
+      blendfreies Schwarz/Rot-Schema, Vorschaubilder rot getönt
+- [x] Kamerasteuerung (Gain, Belichtung, Aufnahme, Vorschau, FITS-Download)
 - [ ] Montierungssteuerung (manuell + GoTo)
 - [ ] Kalibrier-Workflow (Serie starten, Fortschritt, Ergebnis)
 - [ ] Konfiguration: Teleskop-/Kamera-Profile verwalten

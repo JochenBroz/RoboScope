@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>RoboScope</title>
+<style>
+  :root {
+    --bg: #000000;
+    --panel: #0a0000;
+    --border: #4d0000;
+    --red: #ff3b3b;
+    --red-dim: #a52020;
+    --red-faint: #661414;
+    --red-bright: #ff6a6a;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--red);
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    font-size: 15px;
+  }
+
+  body { padding: 16px 20px 60px; max-width: 720px; margin: 0 auto; }
+
+  h1 {
+    font-size: 20px;
+    letter-spacing: 0.15em;
+    text-transform: uppercase;
+    color: var(--red-bright);
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 10px;
+    margin-bottom: 4px;
+  }
+
+  .subtitle { color: var(--red-dim); font-size: 12px; margin-bottom: 24px; }
+
+  section {
+    border: 1px solid var(--border);
+    background: var(--panel);
+    border-radius: 4px;
+    padding: 14px 16px;
+    margin-bottom: 18px;
+  }
+
+  section h2 {
+    font-size: 13px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--red-dim);
+    margin: 0 0 12px;
+  }
+
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+  .row:last-child { margin-bottom: 0; }
+  label { color: var(--red-dim); font-size: 12px; min-width: 90px; }
+
+  input[type="number"] {
+    background: #000;
+    border: 1px solid var(--red-faint);
+    color: var(--red);
+    padding: 5px 8px;
+    border-radius: 3px;
+    width: 100px;
+    font-family: inherit;
+  }
+  input[type="number"]:focus { outline: none; border-color: var(--red); }
+
+  button {
+    background: #150000;
+    border: 1px solid var(--red-dim);
+    color: var(--red);
+    padding: 7px 14px;
+    border-radius: 3px;
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 13px;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+  }
+  button:hover:not(:disabled) { background: #300000; border-color: var(--red); color: var(--red-bright); }
+  button:disabled { opacity: 0.35; cursor: not-allowed; }
+  button.primary { border-color: var(--red); }
+
+  .status-badge {
+    display: inline-block;
+    padding: 3px 10px;
+    border-radius: 10px;
+    font-size: 11px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    border: 1px solid var(--red-faint);
+  }
+  .status-badge.on { color: var(--red-bright); border-color: var(--red); }
+  .status-badge.off { color: var(--red-faint); }
+
+  #log {
+    font-size: 12px;
+    color: var(--red-dim);
+    min-height: 16px;
+    white-space: pre-wrap;
+  }
+  #log.error { color: var(--red-bright); }
+
+  #preview-wrap {
+    margin-top: 12px;
+    text-align: center;
+    border: 1px solid var(--red-faint);
+    border-radius: 3px;
+    padding: 8px;
+    min-height: 120px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  #preview-wrap img {
+    max-width: 100%;
+    max-height: 420px;
+    /* Rohbild (grau) in Rottöne wandeln, damit die Nachtsicht nicht zerstört wird */
+    filter: grayscale(1) sepia(1) saturate(9) hue-rotate(-53deg) brightness(0.6) contrast(1.15);
+  }
+  #preview-wrap .empty { color: var(--red-faint); font-size: 12px; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--red-faint); }
+  th { color: var(--red-dim); font-weight: normal; text-transform: uppercase; letter-spacing: 0.05em; }
+  tr:hover td { background: #1a0000; }
+  td a, td button { font-size: 11px; padding: 3px 8px; }
+  .muted { color: var(--red-faint); }
+</style>
+</head>
+<body>
+  <h1>RoboScope</h1>
+  <div class="subtitle">Kamerasteuerung &middot; TS-Optics 70/420 ED + ASI178MM</div>
+
+  <section>
+    <h2>Kamera</h2>
+    <div class="row">
+      <span id="status-badge" class="status-badge off">getrennt</span>
+      <button id="btn-connect" onclick="connectCamera()">Verbinden</button>
+      <button id="btn-disconnect" onclick="disconnectCamera()" disabled>Trennen</button>
+    </div>
+    <div class="row">
+      <label for="in-gain">Gain</label>
+      <input type="number" id="in-gain" value="250" min="0" max="600" step="1" />
+      <label for="in-exposure">Belichtung (s)</label>
+      <input type="number" id="in-exposure" value="2.0" min="0.001" step="0.5" />
+      <button onclick="applySettings()">Übernehmen</button>
+    </div>
+    <div class="row">
+      <button id="btn-capture" class="primary" onclick="capture()" disabled>Aufnehmen</button>
+      <span id="capture-status" class="muted"></span>
+    </div>
+    <div id="preview-wrap"><span class="empty">keine Aufnahme ausgewählt</span></div>
+  </section>
+
+  <section>
+    <h2>Aufnahmen</h2>
+    <table>
+      <thead>
+        <tr><th>Zeit (UTC)</th><th>Gain</th><th>Belichtung</th><th>Größe</th><th></th></tr>
+      </thead>
+      <tbody id="captures-body">
+        <tr><td colspan="5" class="muted">noch keine Aufnahmen</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <div id="log"></div>
+
+<script>
+const API = "/api/camera";
+
+function log(msg, isError) {
+  const el = document.getElementById("log");
+  el.textContent = msg;
+  el.className = isError ? "error" : "";
+}
+
+async function api(path, options) {
+  const resp = await fetch(API + path, options);
+  const isJson = (resp.headers.get("content-type") || "").includes("application/json");
+  const body = isJson ? await resp.json() : null;
+  if (!resp.ok) {
+    const detail = body && body.detail ? JSON.stringify(body.detail) : resp.statusText;
+    throw new Error(detail);
+  }
+  return body;
+}
+
+function setStatus(status) {
+  const badge = document.getElementById("status-badge");
+  const connected = status.connected;
+  badge.textContent = connected ? "verbunden" : "getrennt";
+  badge.className = "status-badge " + (connected ? "on" : "off");
+  document.getElementById("btn-connect").disabled = connected;
+  document.getElementById("btn-disconnect").disabled = !connected;
+  document.getElementById("btn-capture").disabled = !connected;
+  if (!document.activeElement || document.activeElement.id !== "in-gain") {
+    document.getElementById("in-gain").value = status.gain;
+  }
+  if (!document.activeElement || document.activeElement.id !== "in-exposure") {
+    document.getElementById("in-exposure").value = status.exposure_s;
+  }
+}
+
+async function refreshStatus() {
+  try {
+    const status = await api("/status");
+    setStatus(status);
+  } catch (e) {
+    log("Status-Fehler: " + e.message, true);
+  }
+}
+
+async function connectCamera() {
+  log("Verbinde...");
+  try {
+    setStatus(await api("/connect", { method: "POST" }));
+    log("Verbunden.");
+  } catch (e) {
+    log("Verbindung fehlgeschlagen: " + e.message, true);
+  }
+}
+
+async function disconnectCamera() {
+  try {
+    setStatus(await api("/disconnect", { method: "POST" }));
+    log("Getrennt.");
+  } catch (e) {
+    log("Fehler: " + e.message, true);
+  }
+}
+
+async function applySettings() {
+  const gain = parseInt(document.getElementById("in-gain").value, 10);
+  const exposure_s = parseFloat(document.getElementById("in-exposure").value);
+  try {
+    setStatus(await api("/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ gain, exposure_s }),
+    }));
+    log("Einstellungen übernommen.");
+  } catch (e) {
+    log("Fehler: " + e.message, true);
+  }
+}
+
+async function capture() {
+  const btn = document.getElementById("btn-capture");
+  const statusEl = document.getElementById("capture-status");
+  btn.disabled = true;
+  statusEl.textContent = "Aufnahme läuft...";
+  try {
+    const info = await api("/capture", { method: "POST" });
+    statusEl.textContent = "";
+    log("Aufnahme " + info.id + " gespeichert.");
+    await loadCaptures();
+    showPreview(info.id);
+  } catch (e) {
+    statusEl.textContent = "";
+    log("Aufnahme fehlgeschlagen: " + e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function showPreview(id) {
+  const wrap = document.getElementById("preview-wrap");
+  wrap.innerHTML = "";
+  const img = document.createElement("img");
+  img.src = API + "/captures/" + id + "/preview?_=" + Date.now();
+  img.alt = id;
+  wrap.appendChild(img);
+}
+
+function formatTime(iso) {
+  if (!iso) return "-";
+  const d = new Date(iso);
+  if (isNaN(d)) return iso;
+  return d.toISOString().replace("T", " ").slice(0, 19);
+}
+
+async function loadCaptures() {
+  try {
+    const captures = await api("/captures");
+    const body = document.getElementById("captures-body");
+    if (!captures.length) {
+      body.innerHTML = '<tr><td colspan="5" class="muted">noch keine Aufnahmen</td></tr>';
+      return;
+    }
+    body.innerHTML = "";
+    for (const c of captures) {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `
+        <td>${formatTime(c.timestamp)}</td>
+        <td>${c.gain}</td>
+        <td>${c.exposure_s}s</td>
+        <td>${c.width}&times;${c.height}</td>
+        <td>
+          <button onclick="showPreview('${c.id}')">Anzeigen</button>
+          <a href="${API}/captures/${c.id}/fits" style="color:var(--red-dim)">FITS</a>
+        </td>`;
+      body.appendChild(tr);
+    }
+  } catch (e) {
+    log("Fehler beim Laden der Aufnahmen: " + e.message, true);
+  }
+}
+
+refreshStatus();
+loadCaptures();
+setInterval(refreshStatus, 4000);
+</script>
+</body>
+</html>

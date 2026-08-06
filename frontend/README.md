@@ -1,9 +1,21 @@
 # Frontend
 
-Web-Interface für RoboScope. Noch nicht angelegt.
+Einfaches Single-Page-Web-Interface (`index.html`, kein Build-Schritt,
+kein Framework) im blendfreien Schwarz/Rot-Schema (Nachtsicht-tauglich –
+Vorschaubilder werden per CSS-Filter rot eingefärbt statt hell/grau
+angezeigt).
 
-Geplant für Phase 6 (siehe ../BACKLOG.md): einfache Single-Page-Anwendung
-(zunächst schlicht gehalten – Kamerasteuerung, Live-Vorschau, Montierungs-
-steuerung, Kalibrier-Workflow), die gegen die FastAPI-Backend-API unter
-`/api/...` spricht. Läuft im Browser sowohl gegen `localhost` (Laptop) als
-auch gegen die IP des Raspberry Pi im WLAN.
+Wird von `backend/app/main.py` direkt als Static File unter `/` mit
+ausgeliefert – einfach `uvicorn backend.app.main:app --reload` starten und
+`http://localhost:8000/` öffnen. Dieselbe FastAPI-Instanz bedient später
+auch den Raspberry Pi im WLAN, ohne separaten Webserver.
+
+Aktueller Funktionsumfang (Phase 1 – Kamera):
+
+- Verbinden/Trennen
+- Gain und Belichtungszeit setzen
+- Aufnahme auslösen
+- Liste bisheriger Aufnahmen, Vorschau, FITS-Download
+
+Montierungs-/Kalibrier-/GoTo-Bedienung folgt, sobald die entsprechenden
+API-Endpunkte stehen (siehe ../BACKLOG.md).
