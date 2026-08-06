@@ -25,6 +25,7 @@ import logging
 import os
 import struct
 import threading
+import time
 
 import numpy as np
 import serial
@@ -96,10 +97,17 @@ class Exos2Mount:
         "pos": b"\xff",
     }
 
-    def __init__(self, port: str | None = None, baudrate: int = 9600, timeout: float = 3.0):
+    def __init__(
+        self,
+        port: str | None = None,
+        baudrate: int = 9600,
+        timeout: float = 3.0,
+        boot_delay: float = 2.0,
+    ):
         self._port = port
         self._baudrate = baudrate
         self._timeout = timeout
+        self._boot_delay = boot_delay
         self._ser: serial.Serial | None = None
         self._lock = threading.Lock()
         self.site_lon: float | None = None
@@ -109,8 +117,21 @@ class Exos2Mount:
     def connect(self) -> None:
         port = self._port or resolve_port()
         self._ser = serial.Serial(port, self._baudrate, timeout=self._timeout)
+        # Viele USB-Seriell-Chips (CH340, CP210x, Arduino-kompatible Boards)
+        # toggeln DTR beim Öffnen des Ports, was einen Reset der angeschlossenen
+        # Elektronik auslöst. Ohne kurze Wartezeit kommt die erste Anfrage
+        # (site) oft, bevor die Montierung wieder hochgefahren/bereit ist -
+        # Symptom: Verbindung "klappt" (kein Fehler), aber Site LON/LAT
+        # bleiben None. Deshalb kurz warten und bei Bedarf einmal erneut
+        # versuchen, bevor wir aufgeben.
+        time.sleep(self._boot_delay)
         self._write_command("site")
         self.site_lon, self.site_lat = self._read_float()
+        if self.site_lon is None or self.site_lat is None:
+            logger.warning("Keine Antwort auf Site-Abfrage direkt nach Verbindungsaufbau, versuche erneut...")
+            time.sleep(1.0)
+            self._write_command("site")
+            self.site_lon, self.site_lat = self._read_float()
         logger.info("Mount verbunden (%s): Site LON=%s LAT=%s", port, self.site_lon, self.site_lat)
         atexit.register(self.disconnect)
 
