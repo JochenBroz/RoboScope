@@ -143,12 +143,23 @@ def live_view(cam: AsiCamera = Depends(get_camera)):
         raise HTTPException(status_code=409, detail="Kamera nicht verbunden")
 
     def frame_generator():
+        frame_count = 0
         while True:
             try:
                 data = cam.capture()
             except Exception as exc:
                 logger.warning("Live-Vorschau beendet (Aufnahmefehler): %s", exc)
                 return
+            frame_count += 1
+            if frame_count == 1 or frame_count % 20 == 0:
+                # Hilft beim Debuggen von "Bild bleibt schwarz": zeigt, ob
+                # überhaupt Signal ankommt (min/max nahe beieinander/niedrig
+                # => zu wenig Belichtung/Gain, nicht zwingend ein Softwarefehler).
+                logger.info(
+                    "Live-Frame %d: min=%s max=%s mean=%.1f gain=%s exposure_s=%s",
+                    frame_count, int(data.min()), int(data.max()), float(data.mean()),
+                    cam.gain, cam.exposure_s,
+                )
             yield (
                 b"--frame\r\nContent-Type: image/jpeg\r\n\r\n"
                 + imaging.to_jpeg_bytes(data)
