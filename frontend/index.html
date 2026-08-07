@@ -231,14 +231,17 @@
   <section>
     <h2>RoboScope-GoTo</h2>
     <div class="row">
-      <input id="goto-name" type="text" placeholder="Zielobjekt (z. B. Deneb, M31)" />
+      <input id="goto-name" type="text" placeholder="Zielobjekt (z. B. Deneb, M31, Jupiter, Mond)" />
       <button id="btn-goto" class="primary" onclick="runGoto()">Ziel anfahren</button>
       <button id="btn-center" onclick="runCenter()">Feinzentrieren</button>
     </div>
     <div id="goto-result" class="hint">Noch kein Ziel angefahren.</div>
     <div class="hint">Nutzt die zuletzt berechnete RoboScope-Kalibrierung, um die reale
       Himmelsposition in Teleskop-RA/DEC umzurechnen, und fährt sie an. Ohne Kalibrierung
-      wird abgelehnt. Namensauflösung braucht Internet (Sesame).</div>
+      wird abgelehnt. Sterne/Deep-Sky-Objekte (Messier/NGC/Eigennamen) brauchen für die
+      Namensauflösung Internet (Sesame); Sonne, Mond und Planeten (Merkur bis Neptun)
+      funktionieren offline über eine eingebaute Ephemeride. Asteroiden/Kometen werden
+      (noch) nicht unterstützt.</div>
     <div id="center-result" class="hint">Noch nicht feinzentriert.</div>
     <div class="hint">"Feinzentrieren" nimmt nach dem GoTo ein Bild auf, löst es und fährt den
       gemessenen Restfehler direkt an - ohne Kalibriermodell, rein aus dem tatsächlichen

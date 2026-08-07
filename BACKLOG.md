@@ -186,7 +186,16 @@
 
 ## Phase 5 – GoTo auf Basis der Kalibrierung
 - [x] Zielobjekt (RA/DEC oder Katalogname) → aktuelle Alt/Az für Standort/Zeit
-      (Katalogname via Sesame-Namensauflösung, `astro/catalog.py`)
+      (`astro/catalog.py`: `resolve_target()`). Zwei Wege je nach Objekt:
+      Sterne/Deep-Sky (Messier/NGC/Eigennamen) über Sesame-Namensauflösung
+      (braucht Internet, ortsfeste Position); Sonne/Mond/Planeten (Merkur bis
+      Neptun, deutsche und englische Namen) über die eingebaute astropy-
+      Ephemeride (`get_body()`, "builtin", kein Download/Internet nötig,
+      Standort-/zeitabhängige Berechnung, da diese Objekte sich relativ zum
+      Fixsternhimmel bewegen). Genauigkeit der Ephemeride ca. 1 Bogenminute -
+      für GoTo + anschließendes Feinzentrieren ausreichend. Pluto sowie
+      Asteroiden/Kometen (noch) nicht unterstützt - bräuchten Bahnelemente +
+      JPL-Horizons-Anbindung (zusätzliche Abhängigkeit, Internet nötig).
 - [x] Alt/Az → Teleskop-RA/DEC unter Verwendung des Kalibriermodells
       (`CalibrationModel.real_to_scope()`)
 - [x] Anfahren des Ziels - `POST /api/goto/target` (Name ODER RA/DEC),
