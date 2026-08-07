@@ -3,19 +3,19 @@
 ## Überblick
 
 ```
-┌─────────────────────┐        WLAN / USB          ┌───────────────────┐
-│   Browser (Laptop /  │ ───── HTTP/WebSocket ─────▶│  Backend (FastAPI) │
-│   später: Handy)      │◀──────────────────────────│  Python, auf Laptop │
-└─────────────────────┘                             │  oder Raspberry Pi  │
-                                                      └─────────┬──────────┘
+┌─────────────────────┐        WLAN / USB             ┌─────────────────────┐
+│   Browser (Laptop / │   ───── HTTP/WebSocket ─────▶ │  Backend (FastAPI)  │
+│   später: Handy)    │  ◀──────────────────────────  │  Python, auf Laptop │
+└─────────────────────┘                               │  oder Raspberry Pi  │
+                                                      └─────────┬───────────┘
                                                                 │ USB (seriell)
                                                     ┌───────────┴───────────┐
                                                     │                       │
                                           ┌─────────▼────────┐   ┌──────────▼─────────┐
-                                          │ Montierung        │   │ Kamera              │
-                                          │ Bresser EXOS II   │   │ ZWO ASI (z. B.      │
-                                          │ (GoTo, seriell)   │   │ ASI178MM)           │
-                                          └───────────────────┘   └─────────────────────┘
+                                          │ Montierung       │   │ Kamera             │
+                                          │ Bresser EXOS II  │   │ ZWO ASI (z. B.     │
+                                          │ (GoTo, seriell)  │   │ ASI178MM)          │
+                                          └──────────────────┘   └────────────────────┘
 ```
 
 Das Backend läuft heute auf dem Laptop, später unverändert auf einem Raspberry
