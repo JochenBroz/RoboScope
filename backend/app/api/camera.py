@@ -26,6 +26,12 @@ lassen (api/calibration.py: `_usable_samples()` verlangt Teleskop-Position).
 `POST /capture-batch` nimmt mehrere Aufnahmen desselben Typs hintereinander
 auf - Dark/Flat werden in der Praxis immer als Stapel aufgenommen (zum
 späteren Median-Stack in der Nachbearbeitung), nicht einzeln.
+
+Session-Zuordnung: falls eine Beobachtungs-Session aktiv ist (siehe
+backend/app/session.py - wird nach Ab-/Wiederaufbau der Montierung neu
+gestartet), bekommt jede Aufnahme zusätzlich einen `SESSION`-FITS-Header;
+api/calibration.py nutzt das, um Aufnahmen aus einer früheren (physisch
+nicht mehr gültigen) Session von der Kalibrier-Ausgleichsrechnung auszuschließen.
 """
 
 from __future__ import annotations
@@ -52,6 +58,7 @@ from backend.app.models.schemas import (
     PlateSolveResult,
 )
 from backend.app.platesolve import astap
+from backend.app.session import current_session_id
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -88,6 +95,7 @@ def _read_capture_info(capture_id: str) -> CaptureInfo:
     # Fehlt IMAGETYP (ältere, vor dieser Erweiterung aufgenommene Dateien),
     # als LIGHT behandeln - das war implizit der einzige Typ, den es vorher gab.
     frame_type = str(header.get("IMAGETYP", "LIGHT")).strip().upper() or "LIGHT"
+    session_id = str(header["SESSION"]) if "SESSION" in header else None
     return CaptureInfo(
         id=capture_id,
         gain=int(header.get("GAIN", 0)),
@@ -96,6 +104,7 @@ def _read_capture_info(capture_id: str) -> CaptureInfo:
         width=int(header.get("NAXIS1", 0)),
         height=int(header.get("NAXIS2", 0)),
         frame_type=frame_type,
+        session_id=session_id,
         scope_ra_hours=float(header["SCOPERA"]) if "SCOPERA" in header else None,
         scope_dec_deg=float(header["SCOPEDEC"]) if "SCOPEDEC" in header else None,
         solved_ra_hours=(float(header["CRVAL1"]) / 15.0) % 24.0 if solved and "CRVAL1" in header else None,
@@ -170,7 +179,12 @@ def _do_capture(cam: AsiCamera, mount: Exos2Mount, frame_type: str = "LIGHT") ->
     frame_type steuert zwei Dinge (siehe Moduldoc): den `IMAGETYP`-FITS-
     Header (LIGHT/DARK/FLAT) UND ob die Teleskop-Position mit eingebettet
     wird (nur bei LIGHT - siehe Moduldoc, warum das für Dark/Flat bewusst
-    weggelassen wird)."""
+    weggelassen wird).
+
+    Zusätzlich, unabhängig vom Frame-Typ: falls eine Beobachtungs-Session
+    aktiv ist (backend/app/session.py), wird deren ID als `SESSION`-Header
+    eingebettet - Grundlage für die Session-Filterung tauglicher
+    Kalibrierpunkte in api/calibration.py (`_usable_samples()`)."""
     if not cam.is_connected:
         raise HTTPException(status_code=409, detail="Kamera nicht verbunden")
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
@@ -178,6 +192,9 @@ def _do_capture(cam: AsiCamera, mount: Exos2Mount, frame_type: str = "LIGHT") ->
     header_extra: dict = {"IMAGETYP": (frame_type, "Light/Dark/Flat")}
     if frame_type == "LIGHT":
         header_extra.update(_mount_position_header(mount))
+    session_id = current_session_id()
+    if session_id is not None:
+        header_extra["SESSION"] = (session_id, "Beobachtungs-Session-ID")
     cam.capture_fits(str(_capture_path(capture_id)), header_extra=header_extra)
     return capture_id
 

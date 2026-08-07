@@ -29,6 +29,15 @@ Endpunkte:
                                        nacheinander an, fotografiert, löst und
                                        fittet am Ende automatisch (siehe
                                        auto_run() weiter unten für den Ablauf).
+    POST /api/calibration/session/new -> neue Beobachtungs-Session starten
+                                       (z. B. nach Ab-/Wiederaufbau der
+                                       Montierung, siehe backend/app/session.py)
+                                       - archiviert dabei ein bestehendes
+                                       Kalibriermodell, da dessen Achsfehl-
+                                       stellung ab dem Wiederaufbau nicht mehr
+                                       gültig ist.
+    GET  /api/calibration/session  -> aktuelle Session (oder null, falls noch
+                                       nie eine gestartet wurde).
 """
 
 from __future__ import annotations
@@ -53,7 +62,9 @@ from backend.app.models.schemas import (
     AutoCalibrationRunResult,
     CalibrationResult,
     CalibrationSampleInfo,
+    SessionInfo,
 )
+from backend.app.session import current_session_id, current_session_info, start_new_session
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -84,13 +95,26 @@ def _usable_samples() -> list[CalibrationSampleInfo]:
     falls z. B. mal jemand einen FITS-Header manuell nachbearbeitet oder ein
     künftiger Bugfix die erste Absicherung versehentlich aufweicht. Ein
     Dark/Flat als Kalibrierpunkt zu verwenden wäre kein Absturz, aber ein
-    sehr schwer zu findender, stiller Fehler in der Ausgleichsrechnung."""
+    sehr schwer zu findender, stiller Fehler in der Ausgleichsrechnung.
+
+    Zusätzlich, falls eine Beobachtungs-Session aktiv ist (siehe
+    backend/app/session.py): nur Aufnahmen MIT dieser Session-ID zählen als
+    tauglich. Grund: die Montierung wird zwischen Beobachtungen an
+    verschiedenen Tagen ab- und wieder aufgebaut - Aufnahmen aus einer
+    früheren Session (oder ganz ohne Session-ID) beschreiben dann eine
+    andere, nicht mehr gültige Achsfehlstellung und würden die
+    Ausgleichsrechnung verfälschen. Wurde noch nie eine Session gestartet
+    (current_session_id() is None), ändert sich am bisherigen Verhalten
+    nichts - rückwärtskompatibel."""
+    active_session = current_session_id()
     samples = []
     for capture_id in _list_capture_ids():
         try:
             info = _read_capture_info(capture_id)
         except HTTPException:
             continue  # Datei zwischen glob() und Lesen verschwunden o.ä. - überspringen
+        if active_session is not None and info.session_id != active_session:
+            continue
         if (
             info.frame_type == "LIGHT"
             and info.scope_ra_hours is not None
@@ -319,6 +343,51 @@ def result():
         raise HTTPException(status_code=404, detail="Noch keine Kalibrierung durchgeführt")
     data = json.loads(path.read_text())
     return CalibrationResult(**data)
+
+
+@router.post("/session/new", response_model=SessionInfo)
+def new_session():
+    """Startet eine neue Beobachtungs-Session (siehe backend/app/session.py)
+    - z. B. nach Ab-/Wiederaufbau der Montierung an einem neuen
+    Beobachtungstag. Ab sofort tragen alle neuen Aufnahmen die neue
+    Session-ID; ältere Aufnahmen (egal ob aus einer früheren Session oder
+    ganz ohne Session-ID) fallen automatisch aus der Kalibrierpunkte-Auswahl
+    (`_usable_samples()`).
+
+    Archiviert dabei zusätzlich ein eventuell bestehendes Kalibriermodell
+    (umbenennen, NICHT löschen): die beim letzten Fit gefundene
+    Achsfehlstellung beschreibt die Montierung im vorherigen physischen
+    Aufbau - nach dem Wiederaufbau ist sie nicht mehr gültig, auch wenn
+    rein rechnerisch noch genug alte Kalibrierpunkte für einen Fit da wären.
+    GoTo (api/goto.py: `_load_calibration()`) lehnt danach sauber mit 409 ab,
+    bis erneut kalibriert wurde, statt mit einem falschen Modell anzufahren;
+    der automatische Kalibrier-Workflow (POST /auto-run) fängt in dem Fall
+    automatisch wieder bei der Annahme perfekter Poleinnordung an
+    (`_load_existing_or_identity()`)."""
+    info = start_new_session()
+    path = _model_path()
+    if path.exists():
+        archived_path = CALIBRATION_DIR / f"model_previous_{info['session_id']}.json"
+        path.rename(archived_path)
+        logger.info(
+            "Neue Session '%s' gestartet - bisheriges Kalibriermodell archiviert nach %s.",
+            info["session_id"], archived_path.name,
+        )
+    else:
+        logger.info("Neue Session '%s' gestartet (kein bestehendes Kalibriermodell vorhanden).", info["session_id"])
+    return SessionInfo(
+        session_id=info["session_id"], started_at_utc=info["started_at_utc"], usable_samples=len(_usable_samples())
+    )
+
+
+@router.get("/session", response_model=SessionInfo | None)
+def get_session():
+    info = current_session_info()
+    if info is None:
+        return None
+    return SessionInfo(
+        session_id=info["session_id"], started_at_utc=info["started_at_utc"], usable_samples=len(_usable_samples())
+    )
 
 
 def _parse_timestamp(iso: str) -> datetime:

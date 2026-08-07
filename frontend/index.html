@@ -332,6 +332,15 @@
   <section>
     <h2>RoboScope-Kalibrierung</h2>
     <div class="row">
+      <span id="session-status" class="muted">lade...</span>
+      <button id="btn-new-session" onclick="startNewSession()">Neue Session starten</button>
+    </div>
+    <div class="hint">Beim Ab-/Wiederaufbau der Montierung ändert sich die tatsächliche
+      Achsfehlstellung - "Neue Session starten" sorgt dafür, dass nur noch Aufnahmen ab jetzt
+      als Kalibrierpunkt zählen, und archiviert das bestehende Kalibriermodell (GoTo lehnt danach
+      ab, bis neu kalibriert wurde).</div>
+
+    <div class="row" style="margin-top:14px;">
       <span id="calib-samples-count" class="muted">lade...</span>
       <button id="btn-calibrate" class="primary" onclick="runCalibration()">Kalibrierung berechnen</button>
     </div>
@@ -688,6 +697,40 @@ async function solveCapture(id) {
   } catch (e) {
     el.textContent = "Plate-Solve " + id + " fehlgeschlagen.";
     log("Plate-Solve fehlgeschlagen: " + e.message, true);
+  }
+}
+
+async function refreshSessionStatus() {
+  const el = document.getElementById("session-status");
+  try {
+    const s = await calibApi("/session");
+    el.textContent = s
+      ? "Session seit " + formatTime(s.started_at_utc) + " (" + s.usable_samples + " taugliche Aufnahme(n))"
+      : "Keine Session gestartet (alle tauglichen Aufnahmen zählen).";
+  } catch (e) {
+    el.textContent = "Fehler: " + e.message;
+  }
+}
+
+async function startNewSession() {
+  if (!confirm(
+    "Neue Session starten? Ab jetzt zählen nur noch neue Aufnahmen als Kalibrierpunkt, " +
+    "und ein bestehendes Kalibriermodell wird archiviert (GoTo lehnt danach ab, bis neu kalibriert wurde)."
+  )) {
+    return;
+  }
+  const btn = document.getElementById("btn-new-session");
+  btn.disabled = true;
+  try {
+    const s = await calibApi("/session/new", { method: "POST" });
+    log("Neue Session gestartet: " + s.session_id);
+    await refreshSessionStatus();
+    await refreshCalibrationSamples();
+    document.getElementById("calib-result").innerHTML = "Noch keine Kalibrierung in dieser Session berechnet.";
+  } catch (e) {
+    log("Neue Session konnte nicht gestartet werden: " + e.message, true);
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -1071,6 +1114,7 @@ async function nudge(dra_deg, ddec_deg) {
 refreshStatus();
 loadCaptures();
 refreshMountStatus();
+refreshSessionStatus();
 refreshCalibrationSamples();
 loadCalibrationResult();
 // Einmalig laden, damit eine bereits (z. B. aus einer früheren Sitzung)

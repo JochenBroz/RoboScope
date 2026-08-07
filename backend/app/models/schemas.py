@@ -56,6 +56,10 @@ class CaptureInfo(BaseModel):
     # gelöst wurde.
     solved_ra_hours: float | None = None
     solved_dec_deg: float | None = None
+    # Aus dem FITS-Header SESSION gelesen (siehe backend/app/session.py) -
+    # None, wenn zum Aufnahmezeitpunkt keine Session aktiv war (u. a. alle
+    # Aufnahmen von vor Einführung dieses Features).
+    session_id: str | None = None
 
 
 class PlateSolveResult(BaseModel):
@@ -78,6 +82,19 @@ class CalibrationSampleInfo(BaseModel):
     scope_dec_deg: float
     solved_ra_hours: float
     solved_dec_deg: float
+
+
+class SessionInfo(BaseModel):
+    """Aktuelle Beobachtungs-Session (siehe backend/app/session.py und
+    api/calibration.py: POST /session/new, GET /session)."""
+
+    session_id: str
+    started_at_utc: str
+    # Wie viele aktuell vorhandene Aufnahmen als Kalibrierpunkt für DIESE
+    # Session taugen (Teleskop-RA/DEC + Solve-Lösung + passende SESSION-ID) -
+    # direkt nach POST /session/new immer 0, da noch keine Aufnahme mit der
+    # neuen ID existiert.
+    usable_samples: int
 
 
 class CalibrationResult(BaseModel):

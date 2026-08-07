@@ -168,6 +168,29 @@
       Ende desselben Laufs ersetzt sie durch die echte, gemessene
       Kalibrierung. Existiert schon ein Kalibriermodell, wird dessen
       `real_to_scope()` für die Zielberechnung verwendet statt der Annahme.
+- [x] Session-Handling: das Teleskop wird zwischen Beobachtungen an
+      verschiedenen Tagen ab- und wieder aufgebaut, danach ist die
+      tatsächliche Achsfehlstellung eine andere - `POST
+      /api/calibration/session/new` startet eine neue Beobachtungs-Session
+      (`backend/app/session.py`, ID + Startzeitpunkt in
+      `data/calibration/session.json`). Ab sofort bekommt jede Aufnahme
+      (Light UND Dark/Flat, siehe `api/camera.py`: `_do_capture()`)
+      zusätzlich einen `SESSION`-FITS-Header; `_usable_samples()` filtert,
+      falls eine Session aktiv ist, zusätzlich auf "gehört zur aktuellen
+      Session" - ältere Aufnahmen (frühere Session oder ganz ohne
+      Session-ID) fallen automatisch aus der Kalibrierpunkte-Auswahl.
+      Wichtiger noch: `POST /session/new` archiviert dabei ein bestehendes
+      `model.json` (umbenennen zu `model_previous_<session_id>.json`, nicht
+      löschen) - die beim letzten Fit gefundene Achsfehlstellung gehört zum
+      vorherigen physischen Aufbau und ist danach ungültig. GoTo
+      (`api/goto.py`: `_load_calibration()`) lehnt danach sauber mit 409 ab,
+      bis erneut kalibriert wurde; der automatische Kalibrier-Workflow
+      (`POST /auto-run`) fängt in dem Fall automatisch wieder bei der
+      Annahme perfekter Poleinnordung an (`_load_existing_or_identity()`).
+      Ohne je gestartete Session ändert sich am bisherigen Verhalten nichts
+      (rückwärtskompatibel zu alten Aufnahmen ohne `SESSION`-Header).
+      Web-Interface: Session-Status + "Neue Session starten"-Button
+      (mit Bestätigungsdialog) oben in der Kalibrierungs-Sektion.
 - [ ] Automatische Auswahl sinnvoller Kalibrier-Richtungen (Verteilung am
       Himmel, Vermeidung von Horizontnähe/Bäumen etc.) - aktuell feste,
       manuell in der Config eingetragene Punkte; eine automatische Auswahl
