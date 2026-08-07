@@ -94,6 +94,32 @@ class CalibrationModel:
     # einzelnes starres Rotationsmodell grundsätzlich nicht auffangen kann).
     sample_residuals_arcsec: list[float] = field(default_factory=list)
 
+    @classmethod
+    def identity(cls, location: EarthLocation) -> "CalibrationModel":
+        """Kalibriermodell für die Annahme perfekter Poleinnordung (Rotation
+        = Einheitsmatrix, kein Polfehler, kein RA-Offset) - Teleskop-RA/DEC
+        wird dabei 1:1 wie reale RA/DEC behandelt (siehe Moduldoc oben zum
+        "so tun, als wäre sie echt"-Trick).
+
+        Dient als Startpunkt für den automatischen Kalibrier-Workflow
+        (api/calibration.py: POST /auto-run), solange noch KEIN echtes,
+        gemessenes Kalibriermodell existiert - ohne irgendeine Näherung
+        könnten die konfigurierten Alt/Az-Kalibrierpunkte nicht in
+        Teleskop-RA/DEC umgerechnet und angefahren werden. n_samples=0
+        markiert das Ergebnis klar als Annahme statt als Messung; der
+        Workflow ersetzt es am Ende desselben Laufs durch einen echten Fit."""
+        return cls(
+            rotation_matrix=np.eye(3).tolist(),
+            n_samples=0,
+            rms_error_deg=0.0,
+            pole_error_alt_deg=0.0,
+            pole_error_az_deg=0.0,
+            ra_offset_hours=0.0,
+            site_latitude_deg=float(location.lat.deg),
+            site_longitude_deg=float(location.lon.deg),
+            fitted_at_utc=datetime.now(timezone.utc).isoformat(),
+        )
+
     def _r(self) -> np.ndarray:
         return np.array(self.rotation_matrix)
 

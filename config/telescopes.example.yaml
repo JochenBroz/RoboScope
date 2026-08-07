@@ -62,3 +62,31 @@ platesolve:
   # überschreiben.
   # Suchradius in Grad für die Blind-Solve-Suche (siehe astap.py)
   search_radius_deg: 60.0
+
+# Automatischer Kalibrier-Workflow (RoboScope-Kalibrierung, Phase 4):
+# POST /api/calibration/auto-run fährt diese Alt/Az-Richtungen nacheinander
+# an, fotografiert, löst per Plate-Solving und fittet am Ende automatisch.
+# Alt/Az statt RA/DEC, weil eine Alt/Az-Position an einem festen Standort
+# zeitunabhängig gültig bleibt (wandert nicht durch den Himmel wie RA/DEC).
+# Az zählt von Nord (0°) über Ost (90°), Süd (180°), West (270°).
+# Beispielwerte hier für einen Standort mit eingeschränkter Horizontsicht
+# (nur Nordwesten/Zenit/Süden/Südwesten frei) - an die eigene Sicht anpassen.
+# Mindestens 3 Punkte nötig (Ausgleichsrechnung braucht 3 Freiheitsgrade),
+# empfohlen 4+, gut über den zugänglichen Himmel verteilt.
+auto_calibration:
+  points:
+    - label: "Nordwesten"
+      alt_deg: 45.0
+      az_deg: 315.0
+    - label: "Zenit"
+      alt_deg: 90.0
+      az_deg: 0.0
+    - label: "Süden"
+      alt_deg: 45.0
+      az_deg: 180.0
+    - label: "Südwesten"
+      alt_deg: 35.0
+      az_deg: 225.0
+  # Wartezeit nach jedem GoTo, bis die Montierung als eingeschwungen gilt
+  # (siehe api/goto.py: _wait_for_settle), bevor aufgenommen wird.
+  settle_timeout_s: 20.0

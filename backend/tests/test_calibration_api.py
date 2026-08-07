@@ -33,6 +33,7 @@ def _write_capture(
     solved_ra_deg=None,
     solved_dec_deg=None,
     date_obs="2026-08-06T21:00:00+00:00",
+    frame_type=None,
 ):
     header = fits.Header()
     header["GAIN"] = 200
@@ -45,6 +46,8 @@ def _write_capture(
         header["PLTSOLVD"] = "T"
         header["CRVAL1"] = solved_ra_deg
         header["CRVAL2"] = solved_dec_deg
+    if frame_type is not None:
+        header["IMAGETYP"] = frame_type
     data = np.zeros((16, 16), dtype=np.uint16)
     fits.PrimaryHDU(data=data, header=header).writeto(path, overwrite=True)
 
@@ -91,6 +94,29 @@ def test_samples_lists_only_captures_with_scope_and_solved_position(client, capt
     body = resp.json()
     assert len(body) == 3
     assert all(s["scope_ra_hours"] is not None and s["solved_ra_hours"] is not None for s in body)
+
+
+def test_samples_excludes_dark_and_flat_frames_even_with_scope_and_solved_position(client, captures_dir):
+    # In der Praxis bekommen Dark/Flat nie eine Teleskop-Position eingebettet
+    # (siehe camera.py) - dieser Test simuliert trotzdem den (eigentlich
+    # unmöglichen) Fall eines manuell nachbearbeiteten Headers, um die
+    # explizite frame_type-Prüfung in _usable_samples() als zweite
+    # Absicherung ("Verteidigung in der Tiefe") zu verifizieren.
+    _seed_usable_captures(captures_dir, n=3)
+    _write_capture(
+        captures_dir / "dark_with_fake_scope_and_solve.fits",
+        scope_ra=5.0, scope_dec=30.0, solved_ra_deg=75.0, solved_dec_deg=30.0, frame_type="DARK",
+    )
+    _write_capture(
+        captures_dir / "flat_with_fake_scope_and_solve.fits",
+        scope_ra=9.0, scope_dec=20.0, solved_ra_deg=135.0, solved_dec_deg=20.0, frame_type="FLAT",
+    )
+
+    resp = client.get("/api/calibration/samples")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert len(body) == 3  # nur die 3 echten Light-Punkte, Dark/Flat ausgeschlossen
+    assert all("dark" not in s["capture_id"] and "flat" not in s["capture_id"] for s in body)
 
 
 def test_fit_requires_at_least_three_samples(client, captures_dir, calibration_dir):

@@ -36,15 +36,29 @@ Modell davon. Wiederholt das bis zur Toleranz oder max_iterations, weil ein
 einzelner Korrekturschritt bei mechanischem Schrittverlust selbst wieder
 ungenau sein kann.
 
-Nachführung/periodische Korrektur während des Trackens (BACKLOG.md Phase 5,
-weitere Punkte) sind noch nicht implementiert.
+POST /series/start, /series/stop, GET /series/status (Serienaufnahme): wie
+Feinzentrieren, aber OHNE max_iterations/Toleranz-Abbruch - läuft als
+Hintergrund-Thread unbegrenzt weiter (Aufnahme -> Solve -> Delta-Nudge ->
+von vorn), bis POST /series/stop aufgerufen wird. Deckt BACKLOG.md Phase 5
+("Nachführung", "Periodische Korrektur/Re-Kalibrierung") ab: gleicht nicht
+nur die anfängliche Positionierung aus, sondern auch die zeitliche Drift,
+die durch unvollkommene Poleinnordung/Nachführung entsteht, indem einfach
+immer wieder nachgemessen und nachjustiert wird - eine Art Autoguiding ohne
+Guidingkamera, nur mit dem Hauptbild und Plate-Solving statt Sternverfolgung
+(entsprechend langsamer, aber ohne zusätzliche Hardware). Sinnvoll auch für
+Tests ohne Sternhimmel (z. B. tagsüber): die Montierung fährt bei
+fehlschlagendem Solve einfach nicht nach, versucht es aber in der nächsten
+Runde erneut - kein Absturz, nur kein Fortschritt, bis wieder etwas lösbar
+ist.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
+from datetime import datetime, timezone
 
 from astropy.coordinates import SkyCoord
 from astropy import units as u
@@ -65,6 +79,8 @@ from backend.app.models.schemas import (
     GotoCenterResult,
     GotoTargetRequest,
     GotoTargetResult,
+    SeriesStartRequest,
+    SeriesStatus,
 )
 
 logger = logging.getLogger(__name__)
@@ -275,3 +291,177 @@ def goto_center(
         converged=False, final_residual_arcsec=steps[-1].residual_arcsec, steps=steps,
         message=f"Nicht konvergiert nach {body.max_iterations} Iteration(en) (Toleranz {body.tolerance_arcsec}\").",
     )
+
+
+class _SeriesRunner:
+    """Hintergrund-Thread für die Serienaufnahme (siehe Moduldoc oben):
+    Aufnahme -> Solve -> Delta-Nudge gegen ein festes Ziel -> von vorn, ohne
+    Abbruch durch Toleranz/max_iterations - läuft weiter, bis stop()
+    aufgerufen wird. Ein einzelnes Singleton (analog zu _mount/_camera in
+    mount.py/camera.py), weil zu jedem Zeitpunkt sinnvollerweise nur eine
+    Serie gleichzeitig laufen kann (dieselbe Montierung/Kamera).
+
+    Architektur an mount_exos2.py angelehnt: ein Hintergrund-Thread + ein
+    Lock, der den gemeinsamen Zustand schützt (von GET /series/status aus
+    einem anderen Thread gelesen, während der Loop-Thread ihn schreibt).
+    "Stop" wirkt erst NACH der gerade laufenden Aufnahme/Solve-Runde - die
+    Kamera kennt (wie überall sonst in RoboScope) kein Abbruch-Kommando
+    mitten in einer Belichtung."""
+
+    MAX_HISTORY = 50
+    # Kurze Pause nach einem Fehler (Solve-Fehlschlag, Verbindung verloren
+    # o. ä.), bevor die nächste Runde versucht wird - verhindert, dass ein
+    # dauerhafter Fehler (z. B. Kamera getrennt) den Thread in eine
+    # Busy-Loop ohne jede Wartezeit zwischen den Versuchen laufen lässt.
+    ERROR_BACKOFF_S = 2.0
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._running = False
+        self._stop_requested = False
+        self.target_name: str | None = None
+        self.real_ra_hours: float | None = None
+        self.real_dec_deg: float | None = None
+        self.tolerance_arcsec: float = 90.0
+        self.started_at_utc: str | None = None
+        self.iteration = 0
+        self.last_residual_arcsec: float | None = None
+        self.last_error: str | None = None
+        self.steps: list[CenteringStepInfo] = []
+
+    @property
+    def is_running(self) -> bool:
+        with self._lock:
+            return self._running
+
+    def start(
+        self,
+        name: str | None,
+        ra_hours: float,
+        dec_deg: float,
+        tolerance_arcsec: float,
+        mount: Exos2Mount,
+        cam: AsiCamera,
+    ) -> None:
+        with self._lock:
+            if self._running:
+                raise RuntimeError("Serienaufnahme läuft bereits - erst POST /api/goto/series/stop aufrufen.")
+            self._running = True
+            self._stop_requested = False
+            self.target_name = name
+            self.real_ra_hours = ra_hours
+            self.real_dec_deg = dec_deg
+            self.tolerance_arcsec = tolerance_arcsec
+            self.started_at_utc = datetime.now(timezone.utc).isoformat()
+            self.iteration = 0
+            self.last_residual_arcsec = None
+            self.last_error = None
+            self.steps = []
+        self._thread = threading.Thread(target=self._run, args=(mount, cam), daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stop_requested = True
+
+    def status(self) -> SeriesStatus:
+        with self._lock:
+            return SeriesStatus(
+                running=self._running,
+                target_name=self.target_name,
+                real_ra_hours=self.real_ra_hours,
+                real_dec_deg=self.real_dec_deg,
+                tolerance_arcsec=self.tolerance_arcsec,
+                started_at_utc=self.started_at_utc,
+                iteration=self.iteration,
+                last_residual_arcsec=self.last_residual_arcsec,
+                last_error=self.last_error,
+                steps=list(self.steps),
+            )
+
+    def _run(self, mount: Exos2Mount, cam: AsiCamera) -> None:
+        while True:
+            with self._lock:
+                if self._stop_requested:
+                    self._running = False
+                    logger.info("Serienaufnahme gestoppt nach %d Runde(n).", self.iteration)
+                    return
+
+            try:
+                capture_id = _do_capture(cam, mount)
+                solve_result = _do_solve(capture_id)
+            except Exception as exc:  # HTTPException (Kamera getrennt o. ä.) oder alles andere
+                with self._lock:
+                    self.last_error = f"Aufnahme/Solve fehlgeschlagen: {exc}"
+                logger.warning("Serienaufnahme: %s", self.last_error)
+                time.sleep(self.ERROR_BACKOFF_S)
+                continue
+
+            if not solve_result.success:
+                with self._lock:
+                    self.iteration += 1
+                    self.last_error = f"Solve fehlgeschlagen: {solve_result.message}"
+                logger.info("Serienaufnahme Runde %d: Solve fehlgeschlagen (%s).", self.iteration, solve_result.message)
+                continue
+
+            residual_arcsec = _angular_separation_arcsec(
+                self.real_ra_hours, self.real_dec_deg, solve_result.ra_hours, solve_result.dec_deg
+            )
+            dra_deg = 0.0
+            ddec_deg = 0.0
+            if residual_arcsec > self.tolerance_arcsec:
+                dra_deg = _wrapped_ra_delta_hours(self.real_ra_hours, solve_result.ra_hours) * 15.0
+                ddec_deg = self.real_dec_deg - solve_result.dec_deg
+                mount.move_relative(dra_deg, ddec_deg)
+                _wait_for_settle(mount)
+
+            step = CenteringStepInfo(
+                iteration=self.iteration + 1, capture_id=capture_id,
+                solved_ra_hours=solve_result.ra_hours, solved_dec_deg=solve_result.dec_deg,
+                residual_arcsec=residual_arcsec, applied_dra_deg=dra_deg, applied_ddec_deg=ddec_deg,
+            )
+            with self._lock:
+                self.iteration += 1
+                self.last_residual_arcsec = residual_arcsec
+                self.last_error = None
+                self.steps.append(step)
+                if len(self.steps) > self.MAX_HISTORY:
+                    self.steps = self.steps[-self.MAX_HISTORY:]
+            logger.info("Serienaufnahme Runde %d: Restfehler %.1f\"", self.iteration, residual_arcsec)
+
+
+_series_runner = _SeriesRunner()
+
+
+@router.post("/series/start", response_model=SeriesStatus)
+def series_start(
+    body: SeriesStartRequest,
+    mount: Exos2Mount = Depends(get_mount),
+    cam: AsiCamera = Depends(get_camera),
+):
+    if not mount.is_connected:
+        raise HTTPException(status_code=409, detail="Montierung nicht verbunden")
+    if not cam.is_connected:
+        raise HTTPException(status_code=409, detail="Kamera nicht verbunden")
+
+    ra_hours, dec_deg = _resolve_target_radec(body.name, body.ra_hours, body.dec_deg)
+
+    try:
+        _series_runner.start(body.name, ra_hours, dec_deg, body.tolerance_arcsec, mount, cam)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    logger.info("Serienaufnahme gestartet: %s (RA %.4fh / DEC %.3f°)", body.name or "(direkte Koordinaten)", ra_hours, dec_deg)
+    return _series_runner.status()
+
+
+@router.post("/series/stop", response_model=SeriesStatus)
+def series_stop():
+    _series_runner.stop()
+    return _series_runner.status()
+
+
+@router.get("/series/status", response_model=SeriesStatus)
+def series_status():
+    return _series_runner.status()

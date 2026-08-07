@@ -20,6 +20,7 @@ from astropy import units as u
 
 from backend.app.astro.coordinates import altaz_to_radec, altaz_to_unit_vector, radec_to_altaz, unit_vector_to_altaz
 from backend.app.calibration.roboscope import (
+    CalibrationModel,
     CalibrationSample,
     _rotation_between_vectors,
     fit_calibration,
@@ -142,3 +143,36 @@ def test_fit_requires_at_least_three_samples():
     ]
     with pytest.raises(ValueError, match="Mindestens 3"):
         fit_calibration(samples, LOCATION)
+
+
+# ---------------------------------------------------------------------------
+# CalibrationModel.identity() - Annahme perfekter Poleinnordung, Startpunkt
+# für den automatischen Kalibrier-Workflow (api/calibration.py: auto_run()),
+# solange noch kein echtes Kalibriermodell existiert (siehe BACKLOG.md Phase 4).
+# ---------------------------------------------------------------------------
+
+
+def test_identity_model_has_no_tilt_and_zero_samples():
+    model = CalibrationModel.identity(LOCATION)
+    assert np.allclose(model.rotation_matrix, np.eye(3))
+    assert model.n_samples == 0
+    assert model.rms_error_deg == pytest.approx(0.0)
+    assert model.pole_error_alt_deg == pytest.approx(0.0)
+    assert model.pole_error_az_deg == pytest.approx(0.0)
+    assert model.ra_offset_hours == pytest.approx(0.0)
+    assert model.site_latitude_deg == pytest.approx(LOCATION.lat.deg)
+    assert model.site_longitude_deg == pytest.approx(LOCATION.lon.deg)
+
+
+def test_identity_model_treats_scope_and_real_coordinates_as_equal():
+    # Kernaussage der Annahme "perfekte Poleinnordung": Teleskop-RA/DEC und
+    # reale RA/DEC sind (bis auf Gleitkomma-Rauschen aus dem Alt/Az-Hin-und-
+    # Rückweg) identisch - genau das, was der automatische Workflow braucht,
+    # um die konfigurierten Alt/Az-Punkte beim allerersten Lauf (noch ohne
+    # gemessene Kalibrierung) überhaupt in Teleskop-RA/DEC umrechnen zu können.
+    model = CalibrationModel.identity(LOCATION)
+    time = Time(BASE_TIME)
+    for real_ra, real_dec in REAL_POSITIONS:
+        scope_ra, scope_dec = model.real_to_scope(real_ra, real_dec, LOCATION, time)
+        assert scope_ra == pytest.approx(real_ra, abs=1e-6)
+        assert scope_dec == pytest.approx(real_dec, abs=1e-6)

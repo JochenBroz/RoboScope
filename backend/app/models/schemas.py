@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, model_validator
+from typing import Literal
+
+from pydantic import BaseModel, Field, model_validator
 
 
 class CameraStatus(BaseModel):
@@ -16,6 +18,16 @@ class CameraSettingsRequest(BaseModel):
     exposure_s: float | None = None
 
 
+class CaptureBatchRequest(BaseModel):
+    """Body für POST /api/camera/capture-batch - mehrere Aufnahmen desselben
+    Frame-Typs hintereinander, für Dark-/Flat-Serien (siehe api/camera.py-
+    Moduldoc). frame_type=LIGHT funktioniert auch, ist aber normalerweise
+    unnötig - dafür reicht POST /capture (count implizit 1)."""
+
+    frame_type: Literal["LIGHT", "DARK", "FLAT"] = "LIGHT"
+    count: int = Field(default=1, ge=1, le=100)
+
+
 class CaptureInfo(BaseModel):
     id: str
     gain: int
@@ -23,11 +35,19 @@ class CaptureInfo(BaseModel):
     timestamp: str
     width: int
     height: int
+    # LIGHT (Aufnahme eines echten Himmelsziels, der Normalfall und einzige
+    # Typ vor dieser Erweiterung), DARK (Objektivdeckel drauf, gleiche
+    # Belichtung/Gain wie die zu kalibrierenden Lights) oder FLAT (gegen eine
+    # gleichmäßig beleuchtete Fläche, meist bei Tageslicht) - siehe
+    # api/camera.py-Moduldoc. Aus dem FITS-Header IMAGETYP gelesen, fehlt er
+    # (ältere Aufnahmen), wird LIGHT angenommen.
+    frame_type: str = "LIGHT"
     # Teleskop-RA/DEC (Mount-Rohwert, noch NICHT die reale Himmelsposition -
     # siehe docs/roboscope_algorithm.md), zum Aufnahmezeitpunkt von der
     # Montierung gemeldet, falls sie beim Capture verbunden war. None, wenn
-    # die Montierung zum Zeitpunkt der Aufnahme nicht verbunden war oder
-    # ihre Position gerade nicht bekannt war.
+    # die Montierung zum Zeitpunkt der Aufnahme nicht verbunden war, ihre
+    # Position gerade nicht bekannt war, oder es sich um eine Dark-/Flat-
+    # Aufnahme handelt (dort bewusst nie eingebettet, siehe api/camera.py).
     scope_ra_hours: float | None = None
     scope_dec_deg: float | None = None
     # Reale Himmelsposition (J2000) aus einem erfolgreichen Plate-Solve
@@ -72,6 +92,33 @@ class CalibrationResult(BaseModel):
     fitted_at_utc: str
     sample_capture_ids: list[str] = []
     sample_residuals_arcsec: list[float] = []
+
+
+class AutoCalibrationPointResult(BaseModel):
+    """Ergebnis eines einzelnen angefahrenen Punkts im automatischen
+    Kalibrier-Workflow (siehe api/calibration.py: POST /auto-run)."""
+
+    label: str
+    target_alt_deg: float
+    target_az_deg: float
+    # Teleskop-RA/DEC, die für den GoTo tatsächlich berechnet/angefahren
+    # wurde (Alt/Az -> reale RA/DEC -> per aktuellem/angenommenem
+    # Kalibriermodell -> Teleskop-RA/DEC).
+    scope_ra_hours: float
+    scope_dec_deg: float
+    capture_id: str | None = None
+    solved: bool = False
+    message: str = ""
+
+
+class AutoCalibrationRunResult(BaseModel):
+    points: list[AutoCalibrationPointResult] = []
+    n_solved: int = 0
+    # Neu berechnetes Kalibriermodell, falls genug Punkte (aus diesem Lauf
+    # UND ggf. bereits vorhandenen tauglichen Aufnahmen) erfolgreich gelöst
+    # wurden - None, wenn dafür nicht genug Punkte zusammenkamen.
+    fit: CalibrationResult | None = None
+    message: str = ""
 
 
 class MountStatus(BaseModel):
@@ -161,3 +208,42 @@ class GotoCenterResult(BaseModel):
     final_residual_arcsec: float | None = None
     steps: list[CenteringStepInfo] = []
     message: str = ""
+
+
+class SeriesStartRequest(BaseModel):
+    """Startet die Serienaufnahme (siehe api/goto.py: unbegrenzte Wiederholung
+    von Aufnahme -> Solve -> Delta-Nudge gegen ein festes Ziel, bis gestoppt -
+    wie Feinzentrieren, aber ohne max_iterations/Abbruch bei erreichter
+    Toleranz). Wie bei GotoCenterRequest entweder Katalogname ODER RA/DEC."""
+
+    name: str | None = None
+    ra_hours: float | None = None
+    dec_deg: float | None = None
+    # Ab welcher Restabweichung noch nachjustiert wird - unterhalb bleibt die
+    # Montierung stehen, es wird aber trotzdem weiter aufgenommen/gelöst
+    # (damit spätere Drift wieder erkannt wird).
+    tolerance_arcsec: float = 90.0
+
+    @model_validator(mode="after")
+    def _exactly_one_target_spec(self) -> "SeriesStartRequest":
+        has_name = bool(self.name and self.name.strip())
+        has_coords = self.ra_hours is not None and self.dec_deg is not None
+        if has_name == has_coords:
+            raise ValueError("Entweder 'name' ODER 'ra_hours' + 'dec_deg' angeben (nicht beides, nicht keins).")
+        return self
+
+
+class SeriesStatus(BaseModel):
+    running: bool
+    target_name: str | None = None
+    real_ra_hours: float | None = None
+    real_dec_deg: float | None = None
+    tolerance_arcsec: float | None = None
+    started_at_utc: str | None = None
+    iteration: int = 0
+    last_residual_arcsec: float | None = None
+    last_error: str | None = None
+    # Nur die letzten paar Schritte (siehe _SeriesRunner.MAX_HISTORY) - eine
+    # unbegrenzt laufende Serie soll nicht unbegrenzt Speicher/Antwortgröße
+    # anhäufen.
+    steps: list[CenteringStepInfo] = []

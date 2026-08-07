@@ -2,13 +2,30 @@
 Vorschau liefern, FITS-Download, Live-Vorschau zum Fokussieren.
 
 Nutzt backend/app/drivers/camera_asi.py (AsiCamera). Aufnahmen landen als
-FITS in data/captures/<id>.fits, id = UTC-Zeitstempel der Aufnahme. Die
-Einzelbild-Vorschau wird bei Bedarf aus dem FITS-Rohbild gestreckt
-(Perzentil-Stretch) und als PNG ausgeliefert, statt zusätzlich gespeichert
-zu werden. Die Live-Vorschau (/live) nimmt fortlaufend Bilder mit den
-aktuellen Gain/Belichtungs-Einstellungen auf und streamt sie als MJPEG –
-für schnelles Fokussieren empfiehlt sich eine kurze Belichtungszeit
-(siehe Frontend: Kurzbelichtung-Button).
+FITS in data/captures/<id>.fits, id = UTC-Zeitstempel der Aufnahme (bei
+Dark/Flat mit Suffix, siehe unten). Die Einzelbild-Vorschau wird bei Bedarf
+aus dem FITS-Rohbild gestreckt (Perzentil-Stretch) und als PNG ausgeliefert,
+statt zusätzlich gespeichert zu werden. Die Live-Vorschau (/live) nimmt
+fortlaufend Bilder mit den aktuellen Gain/Belichtungs-Einstellungen auf und
+streamt sie als MJPEG – für schnelles Fokussieren empfiehlt sich eine kurze
+Belichtungszeit (siehe Frontend: Kurzbelichtung-Button).
+
+Frame-Typ (Light/Dark/Flat): jede Aufnahme bekommt einen FITS-Header
+`IMAGETYP` (Standard-Konvention, von Astro-Software wie INDI/Ekos, N.I.N.A.,
+Stacking-Tools etc. gelesen) - das ist die maßgebliche Stelle, um die drei
+Typen auseinanderzuhalten, nicht der Dateiname. Für Light-Aufnahmen bleibt
+der Dateiname unverändert (`<timestamp>.fits`, wie bisher); Dark/Flat
+bekommen zusätzlich einen Suffix im Dateinamen (`<timestamp>_dark.fits`,
+`<timestamp>_flat.fits`), rein zur Wiedererkennung z. B. im Finder - der
+Zeitstempel bleibt am Anfang, damit `_list_capture_ids()` weiterhin korrekt
+chronologisch sortiert. Dark/Flat bekommen bewusst KEINE Teleskop-Position
+(SCOPERA/SCOPEDEC) in den Header (siehe `_do_capture()`) - die wäre für
+diese Aufnahmen bedeutungslos (Objektivdeckel drauf bzw. Aufnahme einer
+Wand) und würde sie sonst versehentlich als Kalibrierpunkt in Frage kommen
+lassen (api/calibration.py: `_usable_samples()` verlangt Teleskop-Position).
+`POST /capture-batch` nimmt mehrere Aufnahmen desselben Typs hintereinander
+auf - Dark/Flat werden in der Praxis immer als Stapel aufgenommen (zum
+späteren Median-Stack in der Nachbearbeitung), nicht einzeln.
 """
 
 from __future__ import annotations
@@ -27,7 +44,13 @@ from backend.app.api.mount import get_mount
 from backend.app.config import CAPTURES_DIR, get_config
 from backend.app.drivers.camera_asi import AsiCamera
 from backend.app.drivers.mount_exos2 import Exos2Mount
-from backend.app.models.schemas import CameraSettingsRequest, CameraStatus, CaptureInfo, PlateSolveResult
+from backend.app.models.schemas import (
+    CameraSettingsRequest,
+    CameraStatus,
+    CaptureBatchRequest,
+    CaptureInfo,
+    PlateSolveResult,
+)
 from backend.app.platesolve import astap
 
 logger = logging.getLogger(__name__)
@@ -62,6 +85,9 @@ def _read_capture_info(capture_id: str) -> CaptureInfo:
         raise HTTPException(status_code=404, detail="Aufnahme nicht gefunden")
     header = fits.getheader(path)
     solved = str(header.get("PLTSOLVD", "")).strip().upper() in ("T", "TRUE", "1")
+    # Fehlt IMAGETYP (ältere, vor dieser Erweiterung aufgenommene Dateien),
+    # als LIGHT behandeln - das war implizit der einzige Typ, den es vorher gab.
+    frame_type = str(header.get("IMAGETYP", "LIGHT")).strip().upper() or "LIGHT"
     return CaptureInfo(
         id=capture_id,
         gain=int(header.get("GAIN", 0)),
@@ -69,6 +95,7 @@ def _read_capture_info(capture_id: str) -> CaptureInfo:
         timestamp=str(header.get("DATE-OBS", "")),
         width=int(header.get("NAXIS1", 0)),
         height=int(header.get("NAXIS2", 0)),
+        frame_type=frame_type,
         scope_ra_hours=float(header["SCOPERA"]) if "SCOPERA" in header else None,
         scope_dec_deg=float(header["SCOPEDEC"]) if "SCOPEDEC" in header else None,
         solved_ra_hours=(float(header["CRVAL1"]) / 15.0) % 24.0 if solved and "CRVAL1" in header else None,
@@ -132,16 +159,26 @@ def set_settings(body: CameraSettingsRequest, cam: AsiCamera = Depends(get_camer
     return _status(cam)
 
 
-def _do_capture(cam: AsiCamera, mount: Exos2Mount) -> str:
-    """Nimmt ein FITS auf (inkl. Teleskop-Positions-Header, falls verfügbar)
-    und liefert die Aufnahme-ID. Eigene Funktion statt nur Endpunkt-Body,
-    damit auch api/goto.py (Feinzentrieren, POST /api/goto/center) dieselbe
-    Aufnahmelogik nutzen kann, ohne sie zu duplizieren oder intern über HTTP
-    gegen sich selbst zu callen."""
+def _do_capture(cam: AsiCamera, mount: Exos2Mount, frame_type: str = "LIGHT") -> str:
+    """Nimmt ein FITS auf und liefert die Aufnahme-ID. Eigene Funktion statt
+    nur Endpunkt-Body, damit auch api/goto.py (Feinzentrieren, Serienaufnahme,
+    POST /api/goto/center|series/start) dieselbe Aufnahmelogik nutzen kann,
+    ohne sie zu duplizieren oder intern über HTTP gegen sich selbst zu callen
+    - die rufen ausschließlich mit dem Default frame_type="LIGHT" auf, da sie
+    immer auf ein echtes Himmelsziel bezogen sind.
+
+    frame_type steuert zwei Dinge (siehe Moduldoc): den `IMAGETYP`-FITS-
+    Header (LIGHT/DARK/FLAT) UND ob die Teleskop-Position mit eingebettet
+    wird (nur bei LIGHT - siehe Moduldoc, warum das für Dark/Flat bewusst
+    weggelassen wird)."""
     if not cam.is_connected:
         raise HTTPException(status_code=409, detail="Kamera nicht verbunden")
-    capture_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    cam.capture_fits(str(_capture_path(capture_id)), header_extra=_mount_position_header(mount))
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    capture_id = timestamp if frame_type == "LIGHT" else f"{timestamp}_{frame_type.lower()}"
+    header_extra: dict = {"IMAGETYP": (frame_type, "Light/Dark/Flat")}
+    if frame_type == "LIGHT":
+        header_extra.update(_mount_position_header(mount))
+    cam.capture_fits(str(_capture_path(capture_id)), header_extra=header_extra)
     return capture_id
 
 
@@ -166,6 +203,26 @@ def _do_solve(capture_id: str) -> astap.SolveResult:
 def capture(cam: AsiCamera = Depends(get_camera), mount: Exos2Mount = Depends(get_mount)):
     capture_id = _do_capture(cam, mount)
     return _read_capture_info(capture_id)
+
+
+@router.post("/capture-batch", response_model=list[CaptureInfo])
+def capture_batch(
+    body: CaptureBatchRequest | None = None,
+    cam: AsiCamera = Depends(get_camera),
+    mount: Exos2Mount = Depends(get_mount),
+):
+    """Nimmt `count` Aufnahmen desselben Frame-Typs hintereinander auf - für
+    Dark-/Flat-Serien (siehe Moduldoc). Läuft synchron durch (wie z. B.
+    POST /api/goto/center), blockiert also den Request für die Dauer aller
+    Belichtungen; bricht bei einem Fehler (z. B. Kamera währenddessen
+    getrennt) mit den bis dahin bereits erfolgreich aufgenommenen Bildern auf
+    der Platte ab, statt sie zu verwerfen."""
+    body = body or CaptureBatchRequest()
+    infos = []
+    for _ in range(body.count):
+        capture_id = _do_capture(cam, mount, frame_type=body.frame_type)
+        infos.append(_read_capture_info(capture_id))
+    return infos
 
 
 def _list_capture_ids() -> list[str]:

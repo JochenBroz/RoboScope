@@ -110,7 +110,9 @@ def test_full_cycle(client, fake_camera):
     assert info["exposure_s"] == 5.0
     assert info["width"] == 48
     assert info["height"] == 64
+    assert info["frame_type"] == "LIGHT"
     capture_id = info["id"]
+    assert capture_id == info["id"] and not capture_id.endswith(("_dark", "_flat"))  # Light-Dateiname unverändert
 
     resp = client.get("/api/camera/captures")
     assert resp.status_code == 200
@@ -305,3 +307,103 @@ def test_live_view_streams_mjpeg_frames(client, monkeypatch, tmp_path):
         assert b"Content-Type: image/jpeg" in body
     finally:
         app.dependency_overrides.pop(get_camera, None)
+
+
+# ---------------------------------------------------------------------------
+# Frame-Typ (Light/Dark/Flat) und POST /capture-batch - siehe api/camera.py-
+# Moduldoc: IMAGETYP-Header, Dateiname-Suffix nur bei Dark/Flat, keine
+# Teleskop-Position bei Dark/Flat (verhindert versehentliche Kalibrierpunkte).
+# ---------------------------------------------------------------------------
+
+
+class _FakeConnectedMountWithPosition:
+    """Wie in test_capture_embeds_mount_position_when_connected - hier
+    wiederverwendet, um zu beweisen, dass Dark/Flat die Position AKTIV
+    weglassen (nicht nur zufällig, weil keine Montierung verbunden wäre)."""
+
+    is_connected = True
+
+    def get_position(self):
+        return 5.575, -5.39
+
+
+def test_capture_batch_requires_camera_connected(client, fake_camera):
+    resp = client.post("/api/camera/capture-batch", json={"frame_type": "DARK", "count": 3})
+    assert resp.status_code == 409
+
+
+def test_capture_batch_dark_creates_suffixed_files_without_scope_position(client, fake_camera):
+    client.post("/api/camera/connect")
+    app.dependency_overrides[get_mount] = lambda: _FakeConnectedMountWithPosition()
+    try:
+        resp = client.post("/api/camera/capture-batch", json={"frame_type": "DARK", "count": 3})
+    finally:
+        app.dependency_overrides.pop(get_mount, None)
+
+    assert resp.status_code == 200
+    infos = resp.json()
+    assert len(infos) == 3
+    ids = {info["id"] for info in infos}
+    assert len(ids) == 3  # eindeutige IDs (unterschiedliche Zeitstempel)
+    for info in infos:
+        assert info["frame_type"] == "DARK"
+        assert info["id"].endswith("_dark")
+        # Trotz verbundener Montierung MIT bekannter Position: bewusst nicht
+        # eingebettet (siehe api/camera.py: _do_capture()).
+        assert info["scope_ra_hours"] is None
+        assert info["scope_dec_deg"] is None
+
+    listed = client.get("/api/camera/captures").json()
+    assert {c["id"] for c in listed} == ids
+    assert all(c["frame_type"] == "DARK" for c in listed)
+
+
+def test_capture_batch_flat_creates_suffixed_files(client, fake_camera):
+    client.post("/api/camera/connect")
+    resp = client.post("/api/camera/capture-batch", json={"frame_type": "FLAT", "count": 2})
+    assert resp.status_code == 200
+    infos = resp.json()
+    assert len(infos) == 2
+    assert all(info["frame_type"] == "FLAT" and info["id"].endswith("_flat") for info in infos)
+
+
+def test_capture_batch_defaults_to_single_light_frame(client, fake_camera):
+    client.post("/api/camera/connect")
+    resp = client.post("/api/camera/capture-batch")  # kein Body -> Default LIGHT, count=1
+    assert resp.status_code == 200
+    infos = resp.json()
+    assert len(infos) == 1
+    assert infos[0]["frame_type"] == "LIGHT"
+    assert not infos[0]["id"].endswith(("_dark", "_flat"))
+
+
+def test_capture_batch_rejects_invalid_frame_type(client, fake_camera):
+    client.post("/api/camera/connect")
+    resp = client.post("/api/camera/capture-batch", json={"frame_type": "BIAS", "count": 1})
+    assert resp.status_code == 422
+
+
+def test_capture_batch_rejects_out_of_range_count(client, fake_camera):
+    client.post("/api/camera/connect")
+    resp = client.post("/api/camera/capture-batch", json={"frame_type": "DARK", "count": 0})
+    assert resp.status_code == 422
+    resp2 = client.post("/api/camera/capture-batch", json={"frame_type": "DARK", "count": 101})
+    assert resp2.status_code == 422
+
+
+def test_legacy_capture_without_imagetyp_header_defaults_to_light(client, fake_camera):
+    import backend.app.api.camera as camera_module
+
+    client.post("/api/camera/connect")
+    capture_id = client.post("/api/camera/capture").json()["id"]
+
+    # Simuliert eine VOR dieser Erweiterung aufgenommene Datei (kein
+    # IMAGETYP-Header) - direkt am FITS manipuliert statt über die API, denn
+    # neue Aufnahmen bekommen den Header ja immer automatisch gesetzt.
+    path = camera_module._capture_path(capture_id)
+    with fits.open(path, mode="update") as hdul:
+        del hdul[0].header["IMAGETYP"]
+        hdul.flush()
+
+    listed = next(c for c in client.get("/api/camera/captures").json() if c["id"] == capture_id)
+    assert listed["frame_type"] == "LIGHT"

@@ -40,9 +40,13 @@
     margin-bottom: 18px;
   }
   .two-col section { margin-bottom: 0; }
+  /* Linke Spalte stapelt Montierung + RoboScope-GoTo übereinander, damit
+     alle Bedienfelder oben zusammenstehen und darunter nur noch die
+     (lang werdenden) Listen folgen. */
+  .col-left { display: flex; flex-direction: column; gap: 18px; }
+  .col-left section { margin-bottom: 0; }
   @media (max-width: 1050px) {
     .two-col { grid-template-columns: 1fr; }
-    .two-col section:first-child { margin-bottom: 18px; }
   }
 
   h1 {
@@ -87,6 +91,17 @@
     font-family: inherit;
   }
   input[type="number"]:focus { outline: none; border-color: var(--red); }
+
+  select {
+    background: #000;
+    border: 1px solid var(--red-faint);
+    color: var(--red);
+    padding: 5px 8px;
+    border-radius: 3px;
+    font-family: inherit;
+    font-size: 13px;
+  }
+  select:focus { outline: none; border-color: var(--red); }
 
   button {
     background: #150000;
@@ -166,6 +181,7 @@
   <div class="subtitle">Kamera- &amp; Montierungssteuerung &middot; Bresser EXOS II + TS-Optics 70/420 ED + ASI178MM</div>
 
   <div class="two-col">
+  <div class="col-left">
   <section>
     <h2>Montierung</h2>
     <div class="row">
@@ -213,6 +229,25 @@
   </section>
 
   <section>
+    <h2>RoboScope-GoTo</h2>
+    <div class="row">
+      <input id="goto-name" type="text" placeholder="Zielobjekt (z. B. Deneb, M31)" />
+      <button id="btn-goto" class="primary" onclick="runGoto()">Ziel anfahren</button>
+      <button id="btn-center" onclick="runCenter()">Feinzentrieren</button>
+    </div>
+    <div id="goto-result" class="hint">Noch kein Ziel angefahren.</div>
+    <div class="hint">Nutzt die zuletzt berechnete RoboScope-Kalibrierung, um die reale
+      Himmelsposition in Teleskop-RA/DEC umzurechnen, und fährt sie an. Ohne Kalibrierung
+      wird abgelehnt. Namensauflösung braucht Internet (Sesame).</div>
+    <div id="center-result" class="hint">Noch nicht feinzentriert.</div>
+    <div class="hint">"Feinzentrieren" nimmt nach dem GoTo ein Bild auf, löst es und fährt den
+      gemessenen Restfehler direkt an - ohne Kalibriermodell, rein aus dem tatsächlichen
+      Solve-Ergebnis. Wiederholt das bis zur Toleranz oder max. 3 Versuchen. Nutzt dasselbe
+      Zielfeld wie oben. Start/Stopp der fortlaufenden Serienaufnahme dazu: Kamera-Sektion.</div>
+  </section>
+  </div>
+
+  <section>
     <h2>Kamera</h2>
     <div class="row">
       <span id="status-badge" class="status-badge off">getrennt</span>
@@ -232,6 +267,20 @@
       <button onclick="quickFocusExposure()">Kurzbelichtung (0,5s)</button>
       <span id="capture-status" class="muted"></span>
     </div>
+
+    <div class="row" style="margin-top:14px;">
+      <span id="series-status-badge" class="status-badge off">gestoppt</span>
+      <button id="btn-series-start" onclick="startSeries()">Serienaufnahme starten</button>
+      <button id="btn-series-stop" onclick="stopSeries()" disabled>Stoppen</button>
+    </div>
+    <div id="series-result" class="hint">Noch keine Serienaufnahme gestartet.</div>
+    <div class="hint">Wiederholt Einzelbelichtung (Gain/Belichtung von oben) &rarr; Solve &rarr;
+      Delta-Nudge gegen das Zielfeld in der RoboScope-GoTo-Sektion, unbegrenzt bis "Stoppen"
+      gedrückt wird - wie Feinzentrieren dort, aber ohne Abbruch bei erreichter Toleranz, damit
+      spätere Drift (Nachführungsfehler) laufend ausgeglichen wird. Ein fehlgeschlagener Solve
+      (z. B. tagsüber ohne Sterne) stoppt die Serie nicht, es wird einfach in der nächsten Runde
+      erneut versucht. Braucht verbundene Montierung UND Kamera.</div>
+
     <!-- Ein einziges Bild-Canvas für Live-Vorschau UND letztes Foto - nie
          beides gleichzeitig, damit klar ist, was man gerade sieht. -->
     <div id="image-wrap" class="preview-box"><span class="empty">kein Bild</span></div>
@@ -241,6 +290,23 @@
       greifen erst mit dem nächsten Frame (Kamera kann nicht mitten in einer
       Belichtung umgestellt werden) - bei langer Belichtungszeit lieber kurz
       stoppen, ändern, neu starten.</div>
+
+    <div class="row" style="margin-top:14px;">
+      <label for="in-calib-frame-type">Kalibrierbilder</label>
+      <select id="in-calib-frame-type">
+        <option value="DARK">Dark</option>
+        <option value="FLAT">Flat</option>
+      </select>
+      <label for="in-calib-count">Anzahl</label>
+      <input type="number" id="in-calib-count" value="10" min="1" max="100" step="1" style="width:70px" />
+      <button id="btn-calib-capture" onclick="captureCalibrationBatch()" disabled>Aufnehmen</button>
+      <span id="calib-capture-status" class="muted"></span>
+    </div>
+    <div class="hint">Nutzt die aktuellen Gain-/Belichtungseinstellungen von oben, fährt aber
+      kein Ziel an - für Darks Objektivdeckel drauf (Belichtung wie bei den zu kalibrierenden
+      Lights), für Flats gegen eine gleichmäßig beleuchtete Fläche (z. B. bei Tageslicht im
+      Haus). Landen als eigener Frame-Typ (IMAGETYP-Header) in der Aufnahmenliste unten und
+      werden nie als RoboScope-Kalibrierpunkt verwendet.</div>
   </section>
   </div>
 
@@ -249,12 +315,12 @@
     <table>
       <thead>
         <tr>
-          <th>Zeit (UTC)</th><th>Gain</th><th>Belichtung</th><th>Größe</th>
+          <th>Zeit (UTC)</th><th>Typ</th><th>Gain</th><th>Belichtung</th><th>Größe</th>
           <th>Teleskop-RA/DEC</th><th>Gelöste RA/DEC</th><th></th>
         </tr>
       </thead>
       <tbody id="captures-body">
-        <tr><td colspan="7" class="muted">noch keine Aufnahmen</td></tr>
+        <tr><td colspan="8" class="muted">noch keine Aufnahmen</td></tr>
       </tbody>
     </table>
     <div id="solve-result" class="hint" style="margin-top:10px;">Noch kein Plate-Solving durchgeführt.</div>
@@ -272,24 +338,17 @@
       Punkte nötig, für ein robustes Ergebnis 6+ gut über den Himmel verteilte. Polfehler
       "Höhe" &gt; 0 heißt: Achse zeigt zu hoch; "Azimut" &gt; 0 heißt: Achse zeigt zu weit
       östlich der wahren Nordrichtung.</div>
-  </section>
 
-  <section>
-    <h2>RoboScope-GoTo</h2>
-    <div class="row">
-      <input id="goto-name" type="text" placeholder="Zielobjekt (z. B. Deneb, M31)" />
-      <button id="btn-goto" class="primary" onclick="runGoto()">Ziel anfahren</button>
-      <button id="btn-center" onclick="runCenter()">Feinzentrieren</button>
+    <div class="row" style="margin-top:14px;">
+      <button id="btn-auto-calibrate" onclick="runAutoCalibration()" disabled>Automatischen Kalibrier-Workflow starten</button>
     </div>
-    <div id="goto-result" class="hint">Noch kein Ziel angefahren.</div>
-    <div class="hint">Nutzt die zuletzt berechnete RoboScope-Kalibrierung, um die reale
-      Himmelsposition in Teleskop-RA/DEC umzurechnen, und fährt sie an. Ohne Kalibrierung
-      wird abgelehnt. Namensauflösung braucht Internet (Sesame).</div>
-    <div id="center-result" class="hint">Noch nicht feinzentriert.</div>
-    <div class="hint">"Feinzentrieren" nimmt nach dem GoTo ein Bild auf, löst es und fährt den
-      gemessenen Restfehler direkt an - ohne Kalibriermodell, rein aus dem tatsächlichen
-      Solve-Ergebnis. Wiederholt das bis zur Toleranz oder max. 3 Versuchen. Nutzt dasselbe
-      Zielfeld wie oben.</div>
+    <div id="auto-calib-result" class="hint">Noch nicht automatisch kalibriert.</div>
+    <div class="hint">Fährt die in config/telescopes.yaml (auto_calibration.points) hinterlegten
+      Alt/Az-Richtungen nacheinander an, fotografiert und löst jede - läuft synchron durch und
+      kann je nach Anzahl Punkte und Belichtungszeit mehrere Minuten dauern. Ohne vorhandene
+      Kalibrierung wird für die Zielberechnung zunächst perfekte Poleinnordung angenommen; das
+      Ergebnis dieses Laufs liefert danach die echte, gemessene Kalibrierung. Braucht verbundene
+      Montierung UND Kamera.</div>
   </section>
 
   <div id="log"></div>
@@ -353,6 +412,15 @@ function markGainExposureDirty() {
 document.getElementById("in-gain").addEventListener("input", markGainExposureDirty);
 document.getElementById("in-exposure").addEventListener("input", markGainExposureDirty);
 
+// Der automatische Kalibrier-Workflow braucht Montierung UND Kamera - da
+// setStatus() (Kamera) und setMountStatus() (Montierung) unabhängig
+// voneinander laufen, prüft dieser Helper beide zusammen und wird aus
+// beiden Funktionen aufgerufen.
+function updateAutoCalibrationButton() {
+  const btn = document.getElementById("btn-auto-calibrate");
+  if (btn) btn.disabled = !cameraConnected || !mountConnected;
+}
+
 function setStatus(status) {
   cameraConnected = status.connected;
   const badge = document.getElementById("status-badge");
@@ -362,6 +430,7 @@ function setStatus(status) {
   document.getElementById("btn-disconnect").disabled = !cameraConnected || liveActive;
   document.getElementById("btn-capture").disabled = !cameraConnected || liveActive;
   document.getElementById("btn-live").disabled = !cameraConnected;
+  document.getElementById("btn-calib-capture").disabled = !cameraConnected || liveActive;
   if (!cameraConnected && liveActive) {
     stopLive();
   }
@@ -369,6 +438,8 @@ function setStatus(status) {
     document.getElementById("in-gain").value = status.gain;
     document.getElementById("in-exposure").value = status.exposure_s;
   }
+  updateAutoCalibrationButton();
+  updateSeriesButtons();
 }
 
 async function refreshStatus() {
@@ -445,6 +516,31 @@ async function capture() {
     log("Aufnahme fehlgeschlagen: " + e.message, true);
   } finally {
     btn.disabled = false;
+  }
+}
+
+async function captureCalibrationBatch() {
+  const btn = document.getElementById("btn-calib-capture");
+  const statusEl = document.getElementById("calib-capture-status");
+  const frame_type = document.getElementById("in-calib-frame-type").value;
+  const count = parseInt(document.getElementById("in-calib-count").value, 10) || 1;
+  btn.disabled = true;
+  statusEl.textContent = "Nehme " + count + " " + frame_type.toLowerCase() + "-Bild(er) auf... (kann dauern)";
+  try {
+    const infos = await api("/capture-batch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ frame_type, count }),
+    });
+    statusEl.textContent = "";
+    log(infos.length + " " + frame_type.toLowerCase() + "-Bild(er) gespeichert.");
+    await loadCaptures();
+    if (infos.length) showPreview(infos[infos.length - 1].id);
+  } catch (e) {
+    statusEl.textContent = "";
+    log("Kalibrierbild-Aufnahme fehlgeschlagen: " + e.message, true);
+  } finally {
+    btn.disabled = !cameraConnected || liveActive;
   }
 }
 
@@ -525,7 +621,7 @@ async function loadCaptures() {
     const captures = await api("/captures");
     const body = document.getElementById("captures-body");
     if (!captures.length) {
-      body.innerHTML = '<tr><td colspan="7" class="muted">noch keine Aufnahmen</td></tr>';
+      body.innerHTML = '<tr><td colspan="8" class="muted">noch keine Aufnahmen</td></tr>';
       return;
     }
     body.innerHTML = "";
@@ -540,8 +636,17 @@ async function loadCaptures() {
           ? '<span style="color:var(--red-bright)">' + c.solved_ra_hours.toFixed(3) + "h / " +
             c.solved_dec_deg.toFixed(2) + "°</span>"
           : '<span class="muted">-</span>';
+      // Light ist der Normalfall (unauffällig/muted), Dark/Flat sticht bewusst
+      // hervor - genau das ist der Zweck der Spalte: auf einen Blick sehen,
+      // welche Aufnahmen NICHT als Kalibrierpunkt zählen.
+      const frameType = c.frame_type || "LIGHT";
+      const typeBadge =
+        frameType === "LIGHT"
+          ? '<span class="muted">Light</span>'
+          : '<span style="color:var(--red-bright)">' + (frameType === "DARK" ? "Dark" : "Flat") + "</span>";
       tr.innerHTML = `
         <td>${formatTime(c.timestamp)}</td>
+        <td>${typeBadge}</td>
         <td>${c.gain}</td>
         <td>${c.exposure_s}s</td>
         <td>${c.width}&times;${c.height}</td>
@@ -645,6 +750,42 @@ async function runCalibration() {
   }
 }
 
+async function runAutoCalibration() {
+  const btn = document.getElementById("btn-auto-calibrate");
+  const el = document.getElementById("auto-calib-result");
+  btn.disabled = true;
+  el.textContent = "Automatischer Kalibrier-Workflow läuft... (fährt konfigurierte Punkte an, " +
+    "fotografiert und löst jeden - kann mehrere Minuten dauern)";
+  try {
+    const r = await calibApi("/auto-run", { method: "POST" });
+    let html = r.message;
+    if (r.points && r.points.length) {
+      html += '<br><br><table><thead><tr><th>Punkt</th><th>Ziel Alt/Az</th>' +
+        '<th>Teleskop-RA/DEC</th><th>Ergebnis</th></tr></thead><tbody>' +
+        r.points.map((p) => {
+          const status = p.solved
+            ? '<span style="color:var(--red-bright)">gelöst</span>'
+            : (p.message || "fehlgeschlagen");
+          return `<tr><td>${p.label}</td><td>${p.target_alt_deg.toFixed(0)}&deg; / ${p.target_az_deg.toFixed(0)}&deg;</td>` +
+            `<td>${p.scope_ra_hours.toFixed(3)}h / ${p.scope_dec_deg.toFixed(2)}&deg;</td>` +
+            `<td>${status}</td></tr>`;
+        }).join("") + '</tbody></table>';
+    }
+    el.innerHTML = html;
+    log(r.message, r.n_solved < 3);
+    if (r.fit) {
+      showCalibrationResult(r.fit);
+    }
+    await loadCaptures();
+    await refreshCalibrationSamples();
+  } catch (e) {
+    el.textContent = "Automatischer Kalibrier-Workflow fehlgeschlagen.";
+    log("Automatischer Kalibrier-Workflow fehlgeschlagen: " + e.message, true);
+  } finally {
+    updateAutoCalibrationButton();
+  }
+}
+
 async function runGoto() {
   const name = document.getElementById("goto-name").value.trim();
   const el = document.getElementById("goto-result");
@@ -704,6 +845,91 @@ async function runCenter() {
   }
 }
 
+// Serienaufnahme: läuft im Backend als Hintergrund-Thread weiter, unabhängig
+// davon ob die Seite offen bleibt. Solange sie läuft, pollt das Frontend
+// GET /series/status wie den Kamera-/Montierungsstatus, um Fortschritt und
+// Fehler laufend anzuzeigen (seriesPollTimer, siehe renderSeriesStatus()).
+let seriesPollTimer = null;
+let seriesRunning = false;
+
+// Von setStatus()/setMountStatus() UND renderSeriesStatus() aufgerufen -
+// dieselbe Herausforderung wie bei updateAutoCalibrationButton(): der
+// Start-Button hängt von zwei unabhängig gepollten Quellen ab (Kamera-/
+// Montierungsverbindung UND dem zuletzt bekannten Serien-Status).
+function updateSeriesButtons() {
+  const startBtn = document.getElementById("btn-series-start");
+  const stopBtn = document.getElementById("btn-series-stop");
+  if (startBtn) startBtn.disabled = seriesRunning || !cameraConnected || !mountConnected;
+  if (stopBtn) stopBtn.disabled = !seriesRunning;
+}
+
+function renderSeriesStatus(s) {
+  seriesRunning = s.running;
+  const badge = document.getElementById("series-status-badge");
+  badge.textContent = s.running ? "läuft" : "gestoppt";
+  badge.className = "status-badge " + (s.running ? "on" : "off");
+  updateSeriesButtons();
+
+  const el = document.getElementById("series-result");
+  if (!s.started_at_utc) {
+    el.textContent = "Noch keine Serienaufnahme gestartet.";
+  } else {
+    let html =
+      (s.running ? "Läuft" : "Gestoppt") + " &middot; Ziel " + (s.target_name || (s.real_ra_hours != null ? s.real_ra_hours.toFixed(3) + "h/" + s.real_dec_deg.toFixed(2) + "°" : "-")) +
+      " &middot; Runde " + s.iteration +
+      (s.last_residual_arcsec != null ? " &middot; letzter Restfehler " + s.last_residual_arcsec.toFixed(1) + '"' : "") +
+      (s.last_error ? ' &middot; <span style="color:var(--red-bright)">' + s.last_error + "</span>" : "");
+    if (s.steps && s.steps.length) {
+      html += '<br><br><table><thead><tr><th>#</th><th>Aufnahme</th><th>Restfehler</th><th>Korrektur</th></tr></thead><tbody>' +
+        s.steps.slice().reverse().map(step =>
+          `<tr><td>${step.iteration}</td><td>${step.capture_id}</td><td>${step.residual_arcsec.toFixed(1)}"</td>` +
+          `<td>${step.applied_dra_deg.toFixed(3)}&deg; / ${step.applied_ddec_deg.toFixed(3)}&deg;</td></tr>`
+        ).join("") + '</tbody></table>';
+    }
+    el.innerHTML = html;
+  }
+
+  if (s.running && !seriesPollTimer) {
+    seriesPollTimer = setInterval(refreshSeriesStatus, 4000);
+  } else if (!s.running && seriesPollTimer) {
+    clearInterval(seriesPollTimer);
+    seriesPollTimer = null;
+  }
+}
+
+async function refreshSeriesStatus() {
+  try {
+    renderSeriesStatus(await gotoApi("/series/status"));
+  } catch (e) {
+    log("Serienaufnahme-Status-Fehler: " + e.message, true);
+  }
+}
+
+async function startSeries() {
+  const name = document.getElementById("goto-name").value.trim();
+  if (!name) {
+    log("Bitte Zielobjekt eingeben.", true);
+    return;
+  }
+  try {
+    renderSeriesStatus(await gotoApi("/series/start", jsonPost({ name })));
+    log("Serienaufnahme gestartet: " + name);
+  } catch (e) {
+    log("Serienaufnahme-Start fehlgeschlagen: " + e.message, true);
+  }
+}
+
+async function stopSeries() {
+  try {
+    renderSeriesStatus(await gotoApi("/series/stop", { method: "POST" }));
+    log("Serienaufnahme gestoppt.");
+    await loadCaptures();
+    await refreshCalibrationSamples();
+  } catch (e) {
+    log("Serienaufnahme-Stopp fehlgeschlagen: " + e.message, true);
+  }
+}
+
 async function deleteCapture(id) {
   if (!confirm("Aufnahme " + id + " wirklich löschen?")) return;
   try {
@@ -751,6 +977,8 @@ function setMountStatus(status) {
   } else {
     siteEl.textContent = "";
   }
+  updateAutoCalibrationButton();
+  updateSeriesButtons();
 }
 
 async function refreshMountStatus() {
@@ -842,6 +1070,10 @@ loadCaptures();
 refreshMountStatus();
 refreshCalibrationSamples();
 loadCalibrationResult();
+// Einmalig laden, damit eine bereits (z. B. aus einer früheren Sitzung)
+// laufende Serienaufnahme nach einem Seiten-Reload korrekt erkannt wird -
+// renderSeriesStatus() startet das Polling bei running=true selbst weiter.
+refreshSeriesStatus();
 setInterval(refreshStatus, 4000);
 setInterval(refreshMountStatus, 3000);
 </script>

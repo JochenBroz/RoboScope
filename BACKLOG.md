@@ -19,6 +19,28 @@
       wie im alten `asi_server.py` `/asi/seek`, nutzt aktuelle
       Gain/Belichtungs-Einstellungen)
 - [x] Mit echter Hardware getestet (ASI178MM, Connect/Capture/Live laufen)
+- [x] Dark-/Flat-Unterstützung: Frame-Typ (Light/Dark/Flat) je Aufnahme im
+      FITS-Standard-Header `IMAGETYP` (Konvention aus INDI/Ekos, N.I.N.A. &
+      Co., wird von Stacking-Software wie Siril/DeepSkyStacker automatisch
+      gelesen) - der Header ist die maßgebliche Stelle, nicht der Dateiname.
+      Light-Dateinamen bleiben unverändert (`<timestamp>.fits`); Dark/Flat
+      bekommen zusätzlich einen Namens-Suffix (`<timestamp>_dark.fits`,
+      `..._flat.fits`) zur Wiedererkennung z. B. im Finder - der Zeitstempel
+      bleibt vorne, Sortierung bleibt dadurch korrekt chronologisch.
+      `POST /api/camera/capture-batch` (`frame_type`, `count`) nimmt mehrere
+      Aufnahmen desselben Typs hintereinander auf, da Darks/Flats in der
+      Praxis immer als Stapel für einen späteren Median-Stack aufgenommen
+      werden. Dark/Flat bekommen bewusst NIE eine Teleskop-Position
+      (SCOPERA/SCOPEDEC) eingebettet, auch bei verbundener Montierung - die
+      wäre bedeutungslos (Objektivdeckel drauf bzw. Wandaufnahme) und würde
+      sie sonst versehentlich zu RoboScope-Kalibrierpunkten machen können;
+      `api/calibration.py` (`_usable_samples()`) filtert zusätzlich explizit
+      auf `frame_type == LIGHT` als zweite Absicherung. Bewusst NICHT über
+      das "Zielobjekt"-Feld gesteuert (kein GoTo/Zielbezug für Dark/Flat
+      nötig - das Aufnehmen in der Kamera-Sektion löst ohnehin nie ein GoTo
+      aus), sondern über einen eigenen kleinen Frame-Typ-/Anzahl-Umschalter
+      ("Kalibrierbilder") direkt in der Kamera-Sektion. Aufnahmenliste im
+      Web-Interface zeigt den Typ als eigene Spalte/Badge.
 
 ## Phase 2 – Montierungssteuerung (Basis)
 - [x] Verbindung zur EXOS II per USB (`POST /api/mount/connect|disconnect`),
@@ -118,14 +140,39 @@
       /api/calibration/result`. Neue Sektion "RoboScope-Kalibrierung" im
       Web-Interface (Anzahl tauglicher Punkte, "Kalibrierung berechnen"-
       Button, Ergebnisanzeige).
-- [ ] Automatisierter Kalibrier-Workflow: Montierung fährt selbständig eine
-      Serie von Richtungen an, fotografiert, löst - aktuell müssen die
-      Kalibrieraufnahmen noch manuell (GoTo + Aufnehmen + Solve pro
-      Richtung) gesammelt werden, das Fitten selbst ist aber schon
-      automatisch (ein Klick über alle tauglichen Aufnahmen)
+- [x] Automatisierter Kalibrier-Workflow: `POST /api/calibration/auto-run`
+      fährt eine Serie fest konfigurierter Alt/Az-Richtungen nacheinander an
+      (`config/telescopes.yaml`, `auto_calibration.points` - Az wie überall
+      in RoboScope von Nord=0° über Ost/Süd/West gezählt), fotografiert und
+      löst jede, und fittet am Ende automatisch über alle tauglichen
+      Aufnahmen (auch bereits vorhandene manuelle Punkte - dieselbe
+      `_fit_and_persist()`-Logik wie `POST /fit`). Bewusst Alt/Az statt
+      RA/DEC als Konfigurationsformat: eine Alt/Az-Position bleibt an einem
+      festen Standort über die Zeit gültig (wandert nicht durch den Himmel),
+      wichtig für Beobachtungsplätze mit eingeschränkter Horizontsicht - vier
+      Beispielpunkte in `telescopes.example.yaml`/`telescopes.yaml` für genau
+      so einen Fall (Nordwesten 45°, Zenit, Süden 45°, Südwesten 35°).
+      Einzelne fehlgeschlagene Punkte (GoTo/Aufnahme/Solve, z. B. Wolke)
+      brechen den Lauf nicht ab, sondern werden übersprungen und im Ergebnis
+      vermerkt. Läuft synchron durch (wie `POST /api/goto/center`), kein
+      eigener Fortschritts-Stream - das Web-Interface zeigt Zwischenschritte
+      erst nach Abschluss als Tabelle an.
+      Zielberechnung für die Alt/Az-Punkte braucht ein Kalibriermodell (um
+      Alt/Az → Teleskop-RA/DEC umzurechnen) - beim allerersten Lauf, wenn
+      noch keins existiert, wird ersatzweise **perfekte Poleinnordung**
+      angenommen (`CalibrationModel.identity()`, Rotation = Einheitsmatrix,
+      kein Polfehler/RA-Offset): Teleskop-RA/DEC wird dabei 1:1 wie reale
+      RA/DEC behandelt, exakt der "so tun, als wäre sie echt"-Trick aus der
+      eigentlichen Ausgleichsrechnung, nur ohne jede gemessene Korrektur.
+      Eine grobe Näherung nur für die erste, grobe Zielrichtung - der Fit am
+      Ende desselben Laufs ersetzt sie durch die echte, gemessene
+      Kalibrierung. Existiert schon ein Kalibriermodell, wird dessen
+      `real_to_scope()` für die Zielberechnung verwendet statt der Annahme.
 - [ ] Automatische Auswahl sinnvoller Kalibrier-Richtungen (Verteilung am
-      Himmel, Vermeidung von Horizontnähe/Bäumen etc.) - hängt am obigen
-      automatisierten Workflow
+      Himmel, Vermeidung von Horizontnähe/Bäumen etc.) - aktuell feste,
+      manuell in der Config eingetragene Punkte; eine automatische Auswahl
+      (z. B. dynamisch je nach Tageszeit/Jahreszeit optimal verteilt) ist
+      nicht implementiert.
 - [x] Mit echten Kalibrierdaten (nicht nur synthetisch) verifiziert - erster
       Feldtest mit 7 realen Punkten ergab RMS ~905" (deutlich über dem
       synthetischen Idealfall). Root Cause für einen Großteil davon war ein
@@ -160,21 +207,58 @@
       tatsächliche Solve-Ergebnis nutzt statt eines Modells davon.
       Web-Interface: "Feinzentrieren"-Button neben "Ziel anfahren", zeigt
       Konvergenz + Restfehler pro Versuch.
-- [ ] Nachführung (aktuell nur einmaliges Anfahren, kein Tracking-Ausgleich
-      über die Zeit)
-- [ ] Periodische Korrektur / Re-Kalibrierung, da Teleskop-RA/DEC durch
-      Einnordungsfehler zeitlich nicht konstant zur realen RA/DEC ist
+- [x] Nachführung / periodische Korrektur ("Serienaufnahme") - `POST
+      /api/goto/series/start` startet einen Hintergrund-Thread
+      (`_SeriesRunner` in `api/goto.py`), der unbegrenzt Aufnahme → Solve →
+      Delta-Nudge gegen ein festes Ziel wiederholt (dieselbe Delta-Nudge-
+      Logik wie Feinzentrieren, aber OHNE Abbruch bei erreichter Toleranz
+      oder nach max_iterations), bis `POST /series/stop`. Gleicht damit nicht
+      nur die anfängliche Positionierung aus, sondern auch die zeitliche
+      Drift durch unvollkommene Poleinnordung/Nachführung ("Periodische
+      Korrektur", ursprünglich als eigener Punkt hier gelistet - beide
+      Punkte deckt dasselbe Feature ab). De facto eine Art Autoguiding ohne
+      Guidingkamera: nutzt das Hauptbild + Plate-Solving statt
+      Sternverfolgung, entsprechend langsamer (Belichtung + Solve-Dauer pro
+      Runde statt Sub-Sekunden-Guiding), aber ohne zusätzliche Hardware.
+      Läuft unabhängig davon, ob Solving gerade möglich ist - schlägt eine
+      Runde fehl (z. B. tagsüber ohne Sterne, durchziehende Wolke), wird sie
+      übersprungen und die nächste Runde erneut versucht, kein Absturz.
+      `GET /series/status` liefert laufenden Zustand (Runde, letzter
+      Restfehler, letzte Fehlermeldung, History der letzten 50 Schritte) für
+      Live-Polling im Web-Interface. Web-Interface: Block "Serienaufnahme"
+      mit Start/Stopp und Live-Anzeige - sitzt in der Kamera-Sektion direkt
+      unter der Einzelbelichtung (nutzt aber weiterhin das Zielfeld der
+      RoboScope-GoTo-Sektion, siehe dort).
 - [ ] Mechanische Ursache des im Feldtest beobachteten Restfehlers klären
       (Balance-Check in RA/DEC, ggf. Backlash-Kompensation der Handbox
       justieren) - Feinzentrieren behebt nur das Symptom pro GoTo, nicht
-      die Ursache
+      die Ursache. Arbeitshypothese (Stand 2026-08-07, große Kalibriersession
+      mit 108 Samples, RMS ~1,4° statt der früheren ~905" bei 7 Punkten):
+      nicht optimal ausbalancierte Montierung führt zu verlorenen
+      Steuerimpulsen, die sich über die Session hinweg aufaddieren - würde
+      erklären, warum der Fehler mit mehr/späteren Kalibrierpunkten größer
+      statt kleiner wird. Funktional bislang unkritisch, da Feinzentrieren
+      (Delta-Nudge) den Restfehler pro GoTo trotzdem zuverlässig ausgleicht.
+      Praktische Konsequenz: beim Teleskop-Aufbau auf gutes Gleichgewicht in
+      RA und DEC achten, um das Aufsummieren von Schrittverlusten von
+      vornherein zu vermeiden.
 
 ## Phase 6 – Web-Interface
 - [x] Grundgerüst: FastAPI liefert `frontend/index.html` unter `/` mit aus,
       blendfreies Schwarz/Rot-Schema, Vorschaubilder rot getönt
 - [x] Kamerasteuerung (Gain, Belichtung, Aufnahme, Vorschau, FITS-Download)
-- [ ] Montierungssteuerung (manuell + GoTo)
-- [ ] Kalibrier-Workflow (Serie starten, Fortschritt, Ergebnis)
+- [x] Montierungssteuerung (manuell + GoTo) - Sektion "Montierung" (Connect,
+      GoTo, Sync, Stop, Parken, Nudge-Pad) links oben, "RoboScope-GoTo"
+      (Zielname/RA-DEC, Feinzentrieren) direkt darunter in derselben Spalte.
+      Serienaufnahme (nutzt dasselbe Zielfeld) sitzt aus Bediensicht bei den
+      Kamera-Aufnahmefunktionen, siehe Kamera-Sektion weiter unten.
+- [x] Kalibrier-Workflow (Serie starten, Ergebnis) - "Automatischen
+      Kalibrier-Workflow starten"-Button in der Kalibrierungs-Sektion, ruft
+      `POST /api/calibration/auto-run` auf. Läuft synchron durch, daher kein
+      Live-Fortschritt pro Punkt während der Lauf noch läuft (nur ein
+      "läuft..."-Hinweis) - nach Abschluss Tabelle mit Ziel-Alt/Az, berechneter
+      Teleskop-RA/DEC und Solve-Ergebnis pro Punkt, plus aktualisiertem
+      Kalibrierergebnis, falls genug Punkte erfolgreich waren
 - [ ] Konfiguration: Teleskop-/Kamera-Profile verwalten
 
 ## Phase 7 – Deployment auf Raspberry Pi
