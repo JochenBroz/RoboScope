@@ -5,7 +5,7 @@
 - [x] Bestehendes Exos2-Repo (Montierung + ASI-Anbindung) einbinden –
       `mount_exos2.py`/`camera_asi.py` als Treiberklassen portiert,
       `legacy_exos2/` bleibt als Referenz/Rohcode erhalten
-- [ ] Python-Environment (uv/venv) aufsetzen, Basis-Dependencies installieren
+- [x] Python-Environment (uv/venv) aufsetzen, Basis-Dependencies installieren
 
 ## Phase 1 – Kamerasteuerung (Standard-Funktionen)
 - [x] Kamera verbinden/trennen (`POST /api/camera/connect|disconnect`)
