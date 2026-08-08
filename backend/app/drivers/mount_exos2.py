@@ -305,17 +305,23 @@ class Exos2Mount:
     def slew_to(self, ra_hours: float, dec_deg: float) -> None:
         """Fährt die angegebene Teleskop-RA/DEC-Position an (GoTo).
 
-        Wichtig (Feldtest 2026-08-08): Ein zweites "goto" in Folge wurde von
-        der Steuerung offenbar ignoriert, solange sie noch im (nachgeführten)
-        Zustand vom vorherigen Ziel war - weder Nudge-Pad noch Feinzentrieren
-        bewegten die Montierung beim zweiten Versuch. Ein "stop" unmittelbar
-        davor hat das im Test zuverlässig behoben (Stop -> Nudge hat danach
-        sofort wieder funktioniert). Deshalb schicken wir vor jedem goto
-        sicherheitshalber ein "stop" - kostet nichts, wenn die Montierung
-        ohnehin schon steht."""
+        WICHTIG (Feldtest 2026-08-08/09): Ein automatisches "stop"
+        unmittelbar vor jedem "goto" wurde testweise eingeführt (ein
+        manueller Stop->Nudge-Test hatte eine hängende zweite Bewegung
+        wiederbelebt), aber im nächtlichen Feldtest an echten Sternen
+        wieder ENTFERNT: statt zu helfen, blieb die Montierung nach dem
+        automatischen Stop komplett stehen (Handcontroller zeigt STOP,
+        keine Bewegung mehr - auch nicht durch weitere goto-Kommandos).
+        Vermutung: die Steuerung braucht nach einem Stop-Kommando eine
+        gewisse Verarbeitungszeit, bevor sie ein direkt hinterher gesendetes
+        goto akzeptiert - ein Stop und ein Goto im selben Funktionsaufruf
+        ohne Pause dazwischen (anders als die manuellen, zeitlich
+        auseinanderliegenden Klicks im Test) kommen dafür offenbar zu
+        schnell hintereinander. Ungelöst - siehe BACKLOG.md Bug 4. Bis zur
+        nächsten Diagnose bleibt slew_to() auf reines Fire-and-Forget-goto
+        beschränkt, wie es vor diesem Versuch schon funktioniert hatte."""
         if not self.validate_coordinates(ra_hours, dec_deg):
             raise ValueError(f"RA/DEC außerhalb des gültigen Bereichs: {ra_hours}h, {dec_deg}°")
-        self.stop()
         self._write_float_command("goto", ra_hours, dec_deg)
 
     def stop(self) -> None:

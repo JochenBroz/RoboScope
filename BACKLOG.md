@@ -376,20 +376,27 @@
          Nutzung; `POST /center` (voll automatisch) bleibt als Backend-
          Endpunkt bestehen (z. B. für Skripte/unbeaufsichtigten Betrieb),
          wird aber im Web-Interface nicht mehr verwendet.
-- [x] Bug 4 (2026-08-08, Feldtest auf M13): Bug-3-Fix hat NICHT geholfen -
-      selbst mit dem neuen, rein manuellen `/center-step`-Workflow (der jedes
-      Timing-Problem ausschließt, da jeder Schritt erst per Klick ausgelöst
-      wird) blieb die Teleskop-Position über 4 bestätigte Schritte hinweg
-      exakt gleich. Test ergab: auch das Nudge-Pad bewegt beim ZWEITEN Klick
-      in Folge nichts mehr - Bug ist also nicht Feinzentrieren-spezifisch,
-      sondern betrifft `slew_to()`/das goto-Kommando (0x23) allgemein. Ein
-      "Stop" unmittelbar vor dem zweiten Nudge hat das Problem im Test
-      zuverlässig behoben. Vermutung: die Steuerung nimmt ein zweites "goto"
-      nicht an, solange sie noch im (nachgeführten) Zustand vom vorherigen
-      Ziel ist. Fix: `Exos2Mount.slew_to()` schickt jetzt vor jedem "goto"
-      sicherheitshalber ein "stop" (siehe mount_exos2.py) - betrifft damit
-      automatisch alle Aufrufer (Nudge-Pad, Feinzentrieren, Serienaufnahme,
-      GoTo, Kalibrier-Workflow) ohne weitere Änderungen an goto.py nötig.
+- [ ] Bug 4 (2026-08-08/09, Feldtest auf M13, dann Nachttest): Bug-3-Fix hat
+      NICHT geholfen - selbst mit dem neuen, rein manuellen `/center-step`-
+      Workflow (der jedes Timing-Problem ausschließt, da jeder Schritt erst
+      per Klick ausgelöst wird) blieb die Teleskop-Position über 4 bestätigte
+      Schritte hinweg exakt gleich. Test ergab: auch das Nudge-Pad bewegt
+      beim ZWEITEN Klick in Folge nichts mehr - Bug ist also nicht
+      Feinzentrieren-spezifisch, sondern betrifft `slew_to()`/das goto-
+      Kommando (0x23) allgemein. Ein manueller "Stop"-Klick unmittelbar vor
+      dem zweiten Nudge hatte das Problem im Test zuverlässig behoben, ABER:
+      der daraus abgeleitete automatische Fix (`Exos2Mount.slew_to()`
+      schickt vor jedem "goto" selbst ein "stop") wurde im Nachttest an
+      echten Sternen wieder VERWORFEN - er machte es schlimmer, die
+      Montierung blieb komplett stehen (Handcontroller auf STOP, keine
+      Bewegung mehr durch nichts). Vermutlich braucht die Steuerung nach
+      einem Stop eine Pause, bevor sie das nächste Kommando annimmt - der
+      manuelle Test hatte diese Pause (zwei getrennte Klicks), der
+      automatische Fix (Stop direkt gefolgt von Goto ohne Pause) nicht.
+      Zurückgesetzt auf reines Fire-and-Forget-goto ohne automatisches Stop
+      davor (siehe mount_exos2.py). Weiterhin ungelöst - nächster Versuch
+      erst mit expliziter Pause zwischen Stop und Goto, und nur nach
+      Rücksprache/Test an echter Hardware, nicht mehr blind per Ferndiagnose.
 - [ ] Mechanische Ursache des im Feldtest beobachteten Restfehlers klären
       (Balance-Check in RA/DEC, ggf. Backlash-Kompensation der Handbox
       justieren) - Feinzentrieren behebt nur das Symptom pro GoTo, nicht
