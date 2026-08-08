@@ -377,6 +377,103 @@ def test_scope_frame_correction_converges_despite_large_pole_error():
     assert residual_naive > residual_after * 20
 
 
+def test_goto_target_waits_for_settle_before_returning(client, fake_mount, calibrated, monkeypatch):
+    # Regressionstest für den auf diesem Branch nachgezogenen Bug-1-Fix:
+    # goto_target() muss _wait_for_settle mit Start- UND Zielposition
+    # aufrufen (vorher lief das GoTo hier komplett fire-and-forget durch).
+    import backend.app.api.goto as goto_module
+
+    calls = []
+    monkeypatch.setattr(goto_module, "_wait_for_settle", lambda mount, **kw: calls.append(kw))
+
+    resp = client.post("/api/goto/target", json={"ra_hours": 5.0, "dec_deg": 30.0})
+    assert resp.status_code == 200
+    assert len(calls) == 1
+    assert calls[0]["start_ra_hours"] == pytest.approx(0.0)  # FakeExos2Mount-Default
+    assert calls[0]["start_dec_deg"] == pytest.approx(0.0)
+    assert calls[0]["target_ra_hours"] == pytest.approx(5.0, abs=1e-6)
+    assert calls[0]["target_dec_deg"] == pytest.approx(30.0, abs=1e-6)
+
+
+def test_wait_for_settle_requires_actual_movement_even_for_small_corrections(monkeypatch):
+    # Bug 2: ein reiner Ziel-Nähe-Check greift bei kleinen Korrekturen nicht,
+    # weil die ALTE Position schon vor jeder Bewegung "nah genug" sein kann.
+    # Mit bekannter Startposition muss zusätzlich eine tatsächliche Bewegung
+    # (> motion_detect_arcsec) bestätigt werden, bevor Stabilität zählt.
+    import backend.app.api.goto as goto_module
+
+    monkeypatch.setattr(goto_module.time, "sleep", lambda s: None)
+
+    # Start bei (5.0, 30.0); die ersten Meldungen zeigen fälschlich noch die
+    # ALTE (unveränderte) Position - erst danach kommt die neue, wirklich
+    # leicht versetzte Position an (zwei stabile Meldungen nötig).
+    positions = iter(
+        [(5.0, 30.0), (5.0, 30.0), (5.0, 30.0), (5.001, 30.001), (5.001, 30.001), (5.001, 30.001), (5.001, 30.001)]
+    )
+
+    class _FakeMount:
+        def get_position(self):
+            return next(positions)
+
+    # (5.0,30.0) -> (5.001,30.001) ist ca. 4.7" - weit unter der 0.5°-
+    # Ziel-Nähe-Toleranz, aber ÜBER dem motion_detect_arcsec-Default (45")
+    # wäre es NICHT - deshalb hier ein kleineres motion_detect_arcsec, um
+    # gezielt die Bewegungserkennung selbst zu testen, unabhängig von der
+    # Ziel-Nähe.
+    goto_module._wait_for_settle(
+        _FakeMount(), start_ra_hours=5.0, start_dec_deg=30.0, timeout_s=10.0, poll_interval_s=0.0,
+        stable_reads_required=2, motion_detect_arcsec=1.0,
+    )
+    # Kein Hänger/Fehler -> kehrt zurück, sobald Bewegung bestätigt UND
+    # Position zweimal stabil war (Iterator wird nicht komplett ausgeschöpft).
+
+
+def test_wait_for_settle_without_start_falls_back_to_target_only_check(monkeypatch):
+    import backend.app.api.goto as goto_module
+
+    monkeypatch.setattr(goto_module.time, "sleep", lambda s: None)
+
+    # Ohne Startposition (z. B. weil sie unbekannt war) kann keine Bewegung
+    # bestätigt werden - die Funktion muss trotzdem terminieren, sobald die
+    # gemeldete Position nah genug am Ziel ist.
+    positions = iter([(5.0, 30.0)])
+
+    class _FakeMount:
+        def get_position(self):
+            return next(positions)
+
+    goto_module._wait_for_settle(
+        _FakeMount(), target_ra_hours=5.0001, target_dec_deg=30.0001, timeout_s=10.0, poll_interval_s=0.0,
+    )
+    # Ein einziger Read reicht (Ziel-Nähe sofort erfüllt) - kein Hänger.
+
+
+def test_wait_for_settle_gives_up_after_timeout_if_motion_never_detected(monkeypatch):
+    import backend.app.api.goto as goto_module
+
+    monkeypatch.setattr(goto_module.time, "sleep", lambda s: None)
+
+    call_count = 0
+
+    def _fake_monotonic():
+        nonlocal call_count
+        call_count += 1
+        return call_count * 5.0
+
+    monkeypatch.setattr(goto_module.time, "monotonic", _fake_monotonic)
+
+    class _FakeMountStuck:
+        def get_position(self):
+            return (5.0, 30.0)  # meldet immer dieselbe (Start-)Position - nie Bewegung
+
+    # Darf nicht hängen/keine Exception - nur eine Log-Warnung und normale
+    # Rückkehr nach Timeout, siehe Docstring.
+    goto_module._wait_for_settle(
+        _FakeMountStuck(), start_ra_hours=5.0, start_dec_deg=30.0, target_ra_hours=6.0, target_dec_deg=31.0,
+        timeout_s=10.0, poll_interval_s=1.0,
+    )
+
+
 def test_wait_for_settle_returns_once_position_is_stable(monkeypatch):
     # Eigener Test für die Stabilitätserkennung selbst (unabhängig vom
     # autouse-Patch oben, der _wait_for_settle für die anderen Tests komplett

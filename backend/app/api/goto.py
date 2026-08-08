@@ -56,6 +56,16 @@ identisch zur alten (jetzt entfernten) naiven Rechnung, für große macht es
 den entscheidenden Unterschied. `/center` braucht dafür (anders als vorher)
 ein vorhandenes Kalibriermodell, genau wie `/target`.
 
+WICHTIG (Bug 1/2/3 nachgezogen, 2026-08-09): dieser Branch hatte die
+`_wait_for_settle()`-Verbesserungen nie bekommen, die andernorts schon
+länger bekannt waren (siehe Docstring dort) - `goto_target()` lief bis eben
+komplett fire-and-forget durch, `_wait_for_settle()` selbst hatte weder
+Ziel-Nähe- noch Bewegungserkennung. Bei den Restfehlern dieser Nacht (>1°)
+kann eine einzelne Korrekturbewegung locker über den alten 20s-Timeout
+brauchen - das dürfte einen Teil der Nicht-Konvergenz-Symptome erklären,
+unabhängig vom Delta-Rechenfehler oben. Beide Fixes (Korrekturrechnung UND
+Warten-auf-Einschwingen) sind jetzt zusammen drin.
+
 Nachführung/periodische Korrektur während des Trackens (BACKLOG.md Phase 5,
 weitere Punkte) sind noch nicht implementiert.
 """
@@ -162,19 +172,64 @@ def _scope_frame_correction(
 
 
 def _wait_for_settle(
-    mount: Exos2Mount, timeout_s: float = 20.0, poll_interval_s: float = 1.0, stable_reads_required: int = 2
+    mount: Exos2Mount,
+    start_ra_hours: float | None = None,
+    start_dec_deg: float | None = None,
+    target_ra_hours: float | None = None,
+    target_dec_deg: float | None = None,
+    timeout_s: float = 90.0,
+    poll_interval_s: float = 1.0,
+    stable_reads_required: int = 2,
+    target_tolerance_arcsec: float = 1800.0,
+    motion_detect_arcsec: float = 45.0,
 ) -> None:
-    """Wartet, bis die von der Montierung gemeldete Position sich über
-    mehrere aufeinanderfolgende Abfragen nicht mehr ändert (oder bis zum
-    Timeout) - bevor wir nach einer Korrekturbewegung ein neues Bild
-    aufnehmen. Ohne das würde ein Solve mitten in der Bewegung ausgelöst
+    """Wartet, bis die Montierung eine Korrekturbewegung/ein GoTo tatsächlich
+    physisch abgeschlossen hat (oder bis zum Timeout) - bevor wir ein neues
+    Bild aufnehmen. Ohne das würde ein Solve mitten in der Bewegung ausgelöst
     (Bewegungsunschärfe -> Solve schlägt fehl oder liefert Unsinn), analog
     zum DATE-OBS-Timing-Bug bei der Kalibrierung.
 
+    WICHTIG (Bug 1, gefunden 2026-08-08, Taghimmel-Testlauf): "eingeschwungen"
+    NUR daran festzumachen, dass zwei aufeinanderfolgende gemeldete
+    Positionen exakt gleich sind, reicht nicht - die Montierung sendet ihre
+    Position laut Protokoll nur ca. 1x/s von sich aus (siehe mount_exos2.py-
+    Moduldoc). Kommt zwischen dem Absetzen des GoTo-Kommandos (Fire-and-
+    Forget) und der ersten Positionsmeldung, die die neue Bewegung
+    widerspiegelt, eine spürbare Verzögerung, lesen die ersten ein oder zwei
+    Abfragen hier noch den alten, unveränderten Positions-Cache - das sieht
+    fälschlich schon "stabil" aus, obwohl das Teleskop gerade erst losfährt
+    ("Shoot-and-forget": Aufnahme startet, bevor überhaupt eine Bewegung
+    stattgefunden hat). Genau das erklärt vermutlich einen Teil der
+    Feldtest-Symptome vom 2026-08-08/09 (Restfehler blieb praktisch
+    konstant über mehrere Iterationen) - diese Funktion wurde auf DIESEM
+    Branch (BASE, aus einem älteren Checkout) bis dahin nie um diesen Fix
+    ergänzt, obwohl er andernorts schon länger bekannt war.
+
+    WICHTIG (Bug 2): ein reiner Ziel-Nähe-Check (target_tolerance_arcsec,
+    bewusst großzügig gewählt, um bei normalem Backlash/Schrittverlust nicht
+    ständig in Timeout zu laufen) ist bei KLEINEN Korrekturbewegungen
+    wirkungslos - die ALTE Position kann schon vor jeder Bewegung innerhalb
+    dieser Toleranz liegen. Fix, skalenunabhängig: mit einer angegebenen
+    Startposition (start_ra_hours/start_dec_deg, unmittelbar VOR der
+    Bewegung) wird zusätzlich verlangt, dass sich die gemeldete Position um
+    mehr als motion_detect_arcsec von dieser Startposition entfernt hat,
+    BEVOR Stabilität überhaupt gezählt wird. Ohne Start-/Zielposition (z. B.
+    unbekannt) fällt die Funktion auf die reine Stabilitätsprüfung zurück.
+
+    WICHTIG (Bug 3, gefunden 2026-08-09, Feldtest): bei größeren Restfehlern
+    (>1°, wie bei einer noch groben Kalibrierung) kann eine einzelne
+    Korrekturbewegung deutlich länger als der ursprüngliche 20s-Timeout
+    brauchen - Default deshalb großzügig auf 90s angehoben.
+
     Best-effort: kein Fehler bei Timeout, nur eine Log-Warnung - lieber mit
-    einem eventuell noch leicht unscharfen Bild weitermachen (der nächste
-    Solve schlägt dann halt fehl und wird als solcher behandelt) als den
-    ganzen Zentrier-Vorgang daran scheitern zu lassen."""
+    einem eventuell noch leicht unscharfen oder nicht ganz erreichten Bild
+    weitermachen (der nächste Solve schlägt dann halt fehl oder das nächste
+    Feinzentrieren korrigiert nach) als den ganzen Zentrier-Vorgang daran
+    scheitern zu lassen."""
+    has_target = target_ra_hours is not None and target_dec_deg is not None
+    has_start = start_ra_hours is not None and start_dec_deg is not None
+    motion_confirmed = not has_start  # ohne bekannte Startposition: alte Logik (keine Bewegungsprüfung möglich)
+
     last: tuple[float, float] | None = None
     stable_count = 0
     deadline = time.monotonic() + timeout_s
@@ -183,6 +238,17 @@ def _wait_for_settle(
         ra, dec = mount.get_position()
         if ra is None or dec is None:
             continue
+
+        if not motion_confirmed:
+            if _angular_separation_arcsec(start_ra_hours, start_dec_deg, ra, dec) > motion_detect_arcsec:
+                motion_confirmed = True
+            else:
+                last = (ra, dec)
+                continue  # noch keine Bewegung bestätigt - Stabilität zählt hier nicht
+
+        if has_target and _angular_separation_arcsec(target_ra_hours, target_dec_deg, ra, dec) <= target_tolerance_arcsec:
+            return
+
         if last is not None and abs(ra - last[0]) < 0.001 and abs(dec - last[1]) < 0.001:
             stable_count += 1
             if stable_count >= stable_reads_required:
@@ -218,10 +284,21 @@ def goto_target(body: GotoTargetRequest, mount: Exos2Mount = Depends(get_mount))
             ),
         )
 
+    start_ra, start_dec = mount.get_position()
+
     try:
         mount.slew_to(scope_ra, scope_dec)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"GoTo fehlgeschlagen: {exc}") from exc
+
+    # Best-effort auf das tatsächliche Einschwingen warten, bevor die
+    # Antwort zurückkommt (siehe _wait_for_settle-Docstring, Bug 1) - vorher
+    # lief das GoTo hier komplett fire-and-forget durch, und ein direkt
+    # anschließendes Feinzentrieren konnte seine erste Aufnahme mitten in
+    # der Bewegung starten.
+    _wait_for_settle(
+        mount, start_ra_hours=start_ra, start_dec_deg=start_dec, target_ra_hours=scope_ra, target_dec_deg=scope_dec
+    )
 
     logger.info(
         "GoTo %s: reale RA/DEC %.4fh/%.3f° -> Teleskop-RA/DEC %.4fh/%.3f° (Kalibrierung vom %s, RMS %.1f\")",
@@ -311,7 +388,7 @@ def goto_center(
             )
         )
 
-        _, _, ra_new, _ = mount.move_relative(dra_deg, ddec_deg)
+        ra_old, dec_old, ra_new, dec_new = mount.move_relative(dra_deg, ddec_deg)
         if ra_new is None:
             message = f"Korrekturbewegung bei Iteration {iteration} fehlgeschlagen (ungültige Zielposition oder Montierungsposition unbekannt)."
             logger.warning(message)
@@ -320,7 +397,9 @@ def goto_center(
                 converged=False, final_residual_arcsec=residual_arcsec, steps=steps, message=message,
             )
 
-        _wait_for_settle(mount)
+        _wait_for_settle(
+            mount, start_ra_hours=ra_old, start_dec_deg=dec_old, target_ra_hours=ra_new, target_dec_deg=dec_new
+        )
 
     logger.info(
         "Feinzentrieren nach %d Iterationen nicht konvergiert, letzter Restfehler %.1f\"",

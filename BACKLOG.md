@@ -193,8 +193,22 @@
       `test_goto_api.py` (`test_scope_frame_correction_converges_despite_
       large_pole_error`) baut das Feldtest-Szenario nach und zeigt: neue
       Rechnung konvergiert praktisch exakt, alte (naive) Rechnung bleibt
-      >20x schlechter. Stand 2026-08-09, noch nicht an echter Hardware
-      verifiziert.
+      >20x schlechter.
+- [x] Bug 1/2/3 nachgezogen (2026-08-09): dieser Branch (`BASE`, aus einem
+      älteren Checkout) hatte die `_wait_for_settle()`-Verbesserungen nie
+      bekommen, die andernorts schon länger bekannt waren - `goto_target()`
+      lief hier komplett fire-and-forget durch (kein Warten vor der
+      Antwort), und `_wait_for_settle()` selbst hatte weder Ziel-Nähe- noch
+      Bewegungserkennung, nur einen simplen "Position ändert sich nicht
+      mehr"-Check mit 20s-Timeout. Bei den Restfehlern dieser Nacht (>1°,
+      durch die noch grobe Kalibrierung) kann eine einzelne Korrektur-
+      bewegung locker über 20s brauchen - das erklärt vermutlich einen Teil
+      der Nicht-Konvergenz-Symptome, unabhängig vom Bug-4/5-Rechenfehler
+      oben. Nachgezogen: `_wait_for_settle()` bekommt jetzt Start-/Ziel-
+      position + Bewegungserkennung (skalenunabhängig, > motion_detect_
+      arcsec) + 90s-Timeout; `goto_target()` wartet jetzt selbst darauf,
+      bevor es antwortet. Stand 2026-08-09, noch nicht an echter Hardware
+      verifiziert (zusammen mit dem Bug-4/5-Fix oben, in derselben Nacht).
 
 ## Phase 6 – Web-Interface
 - [x] Grundgerüst: FastAPI liefert `frontend/index.html` unter `/` mit aus,
