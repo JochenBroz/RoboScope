@@ -297,7 +297,9 @@ def auto_run(
             results.append(entry)
             continue
 
-        _wait_for_settle(mount, timeout_s=cfg.auto_calibration.settle_timeout_s)
+        _wait_for_settle(
+            mount, target_ra_hours=scope_ra, target_dec_deg=scope_dec, timeout_s=cfg.auto_calibration.settle_timeout_s
+        )
 
         try:
             capture_id = _do_capture(cam, mount)

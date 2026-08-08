@@ -261,6 +261,26 @@
       mit Start/Stopp und Live-Anzeige - sitzt in der Kamera-Sektion direkt
       unter der Einzelbelichtung (nutzt aber weiterhin das Zielfeld der
       RoboScope-GoTo-Sektion, siehe dort).
+- [x] "Shoot-and-forget"-Bug beim Einschwingen behoben (gefunden 2026-08-08,
+      Taghimmel-Testlauf des automatischen Kalibrier-Workflows, keine
+      auswertbaren Bilder - Verdacht: Aufnahme startet, bevor das Teleskop
+      überhaupt am Ziel angekommen ist). Ursache: `_wait_for_settle()`
+      (api/goto.py) erkannte "eingeschwungen" bisher rein daran, dass zwei
+      aufeinanderfolgende Positionsmeldungen gleich sind - die Montierung
+      meldet ihre Position aber nur ca. 1x/s von sich aus (siehe
+      mount_exos2.py); kommt zwischen dem (Fire-and-Forget-)GoTo-Kommando
+      und der ersten Meldung, die die neue Bewegung widerspiegelt, eine
+      Verzögerung, lasen die ersten Abfragen noch den alten, unveränderten
+      Positions-Cache - das sah fälschlich schon "stabil" aus, obwohl das
+      Teleskop gerade erst losfährt. Fix: `_wait_for_settle()` bekommt jetzt
+      optional die tatsächlich angefahrene Zielposition und verlangt
+      zusätzlich zur Stabilität, dass die gemeldete Position auch (grob,
+      0.5° Toleranz - exakt zentriert das ohnehin Feinzentrieren/Plate-
+      Solving danach) in deren Nähe liegt. Betraf alle drei Aufrufer:
+      automatischer Kalibrier-Workflow (`auto_run()`), Feinzentrieren
+      (`goto_center()`), Serienaufnahme (`_SeriesRunner._run()`). Best-effort
+      wie zuvor - Timeout führt weiterhin nur zu einer Log-Warnung, kein
+      Abbruch.
 - [ ] Mechanische Ursache des im Feldtest beobachteten Restfehlers klären
       (Balance-Check in RA/DEC, ggf. Backlash-Kompensation der Handbox
       justieren) - Feinzentrieren behebt nur das Symptom pro GoTo, nicht

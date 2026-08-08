@@ -128,19 +128,47 @@ def _angular_separation_arcsec(ra1_hours: float, dec1_deg: float, ra2_hours: flo
 
 
 def _wait_for_settle(
-    mount: Exos2Mount, timeout_s: float = 20.0, poll_interval_s: float = 1.0, stable_reads_required: int = 2
+    mount: Exos2Mount,
+    target_ra_hours: float | None = None,
+    target_dec_deg: float | None = None,
+    timeout_s: float = 20.0,
+    poll_interval_s: float = 1.0,
+    stable_reads_required: int = 2,
+    target_tolerance_arcsec: float = 1800.0,
 ) -> None:
-    """Wartet, bis die von der Montierung gemeldete Position sich über
-    mehrere aufeinanderfolgende Abfragen nicht mehr ändert (oder bis zum
-    Timeout) - bevor wir nach einer Korrekturbewegung ein neues Bild
-    aufnehmen. Ohne das würde ein Solve mitten in der Bewegung ausgelöst
+    """Wartet, bis die Montierung eine Korrekturbewegung/ein GoTo tatsächlich
+    physisch abgeschlossen hat (oder bis zum Timeout) - bevor wir ein neues
+    Bild aufnehmen. Ohne das würde ein Solve mitten in der Bewegung ausgelöst
     (Bewegungsunschärfe -> Solve schlägt fehl oder liefert Unsinn), analog
     zum DATE-OBS-Timing-Bug bei der Kalibrierung.
 
+    WICHTIG (Bug gefunden 2026-08-08, Feldtest mit Taghimmel-Testlauf des
+    automatischen Kalibrier-Workflows): "eingeschwungen" NUR daran
+    festzumachen, dass zwei aufeinanderfolgende gemeldete Positionen exakt
+    gleich sind, reicht nicht - die Montierung sendet ihre Position laut
+    Protokoll nur ca. 1x/s "von sich aus" (siehe mount_exos2.py-Moduldoc).
+    Kommt zwischen dem Absetzen des GoTo-Kommandos (Fire-and-Forget, siehe
+    dort) und der ersten Positionsmeldung, die die neue Bewegung
+    widerspiegelt, eine spürbare Verzögerung, lesen die ersten ein oder zwei
+    Abfragen hier noch den alten, alten (unveränderten) Positions-Cache -
+    das sieht fälschlich schon "stabil" aus, obwohl das Teleskop gerade erst
+    losfährt ("Shoot-and-forget": Aufnahme startet, bevor überhaupt eine
+    Bewegung stattgefunden hat). Deshalb zusätzlich zur reinen
+    Stabilitätsprüfung: falls ein Zielpunkt angegeben ist, muss die
+    gemeldete Position auch tatsächlich (grob) in dessen Nähe liegen -
+    target_tolerance_arcsec ist bewusst großzügig (Default 0.5°, nicht
+    Bogensekunden-genau), das übernimmt danach ohnehin das Feinzentrieren/
+    Plate-Solving; hier geht es nur darum, ein "stabil, aber noch an der
+    alten oder einer falschen Position" zuverlässig auszuschließen. Ohne
+    target_ra_hours/target_dec_deg (z. B. wenn kein Zielpunkt bekannt ist)
+    fällt die Funktion auf die reine Stabilitätsprüfung zurück wie bisher.
+
     Best-effort: kein Fehler bei Timeout, nur eine Log-Warnung - lieber mit
-    einem eventuell noch leicht unscharfen Bild weitermachen (der nächste
-    Solve schlägt dann halt fehl und wird als solcher behandelt) als den
-    ganzen Zentrier-Vorgang daran scheitern zu lassen."""
+    einem eventuell noch leicht unscharfen oder nicht ganz erreichten Bild
+    weitermachen (der nächste Solve schlägt dann halt fehl oder das nächste
+    Feinzentrieren korrigiert nach) als den ganzen Zentrier-Vorgang daran
+    scheitern zu lassen."""
+    has_target = target_ra_hours is not None and target_dec_deg is not None
     last: tuple[float, float] | None = None
     stable_count = 0
     deadline = time.monotonic() + timeout_s
@@ -149,7 +177,12 @@ def _wait_for_settle(
         ra, dec = mount.get_position()
         if ra is None or dec is None:
             continue
-        if last is not None and abs(ra - last[0]) < 0.001 and abs(dec - last[1]) < 0.001:
+        is_stable = last is not None and abs(ra - last[0]) < 0.001 and abs(dec - last[1]) < 0.001
+        is_near_target = (
+            not has_target
+            or _angular_separation_arcsec(target_ra_hours, target_dec_deg, ra, dec) <= target_tolerance_arcsec
+        )
+        if is_stable and is_near_target:
             stable_count += 1
             if stable_count >= stable_reads_required:
                 return
@@ -157,7 +190,8 @@ def _wait_for_settle(
             stable_count = 0
         last = (ra, dec)
     logger.warning(
-        "Montierung nach Korrekturbewegung nicht als eingeschwungen erkannt (Timeout %.0fs) - fahre trotzdem fort.",
+        "Montierung nach Korrekturbewegung nicht als eingeschwungen%s erkannt (Timeout %.0fs) - fahre trotzdem fort.",
+        " bzw. nicht in Zielnähe" if has_target else "",
         timeout_s,
     )
 
@@ -271,7 +305,7 @@ def goto_center(
             )
         )
 
-        _, _, ra_new, _ = mount.move_relative(dra_deg, ddec_deg)
+        _, _, ra_new, dec_new = mount.move_relative(dra_deg, ddec_deg)
         if ra_new is None:
             message = f"Korrekturbewegung bei Iteration {iteration} fehlgeschlagen (ungültige Zielposition oder Montierungsposition unbekannt)."
             logger.warning(message)
@@ -280,7 +314,7 @@ def goto_center(
                 converged=False, final_residual_arcsec=residual_arcsec, steps=steps, message=message,
             )
 
-        _wait_for_settle(mount)
+        _wait_for_settle(mount, target_ra_hours=ra_new, target_dec_deg=dec_new)
 
     logger.info(
         "Feinzentrieren nach %d Iterationen nicht konvergiert, letzter Restfehler %.1f\"",
@@ -413,8 +447,8 @@ class _SeriesRunner:
             if residual_arcsec > self.tolerance_arcsec:
                 dra_deg = _wrapped_ra_delta_hours(self.real_ra_hours, solve_result.ra_hours) * 15.0
                 ddec_deg = self.real_dec_deg - solve_result.dec_deg
-                mount.move_relative(dra_deg, ddec_deg)
-                _wait_for_settle(mount)
+                _, _, ra_new, dec_new = mount.move_relative(dra_deg, ddec_deg)
+                _wait_for_settle(mount, target_ra_hours=ra_new, target_dec_deg=dec_new)
 
             step = CenteringStepInfo(
                 iteration=self.iteration + 1, capture_id=capture_id,

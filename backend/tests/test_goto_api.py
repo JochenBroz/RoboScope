@@ -337,3 +337,84 @@ def test_wait_for_settle_gives_up_after_timeout(monkeypatch):
     # Darf nicht hängen bzw. eine Exception werfen - nur eine Log-Warnung
     # und normale Rückkehr, siehe Docstring von _wait_for_settle.
     goto_module._wait_for_settle(_FakeMountNeverSettles(), timeout_s=10.0, poll_interval_s=1.0)
+
+
+def test_wait_for_settle_does_not_stop_at_stable_but_stale_position_far_from_target(monkeypatch):
+    # Regressionstest für den am 2026-08-08 gefundenen "Shoot-and-forget"-Bug
+    # (Taghimmel-Feldtest des automatischen Kalibrier-Workflows): reine
+    # Stabilität (zwei gleiche Positionsmeldungen in Folge) reicht NICHT,
+    # wenn die Montierung ihre Position nur ca. 1x/s meldet und die ersten
+    # Meldungen nach einem GoTo noch den alten (alten, unveränderten) Cache
+    # zeigen, bevor die neue Bewegung überhaupt in einer Meldung ankommt -
+    # das sah bisher fälschlich schon "eingeschwungen" aus. Mit einem
+    # angegebenen Zielpunkt darf _wait_for_settle erst zurückkehren, wenn
+    # die gemeldete Position auch tatsächlich (grob) in dessen Nähe liegt.
+    import backend.app.api.goto as goto_module
+
+    monkeypatch.setattr(goto_module.time, "sleep", lambda s: None)
+
+    # Erste vier Meldungen: unverändert die ALTE Position (5.0h/30°, weit
+    # weg vom Ziel 8.0h/50°) - genau das "Dead-Time"-Szenario. Erst danach
+    # kommen Meldungen an, die die tatsächliche Bewegung zum Ziel zeigen.
+    positions = iter([
+        (5.0, 30.0), (5.0, 30.0), (5.0, 30.0), (5.0, 30.0),
+        (7.0, 45.0), (8.0, 50.0), (8.0, 50.0),
+    ])
+
+    class _FakeMount:
+        def get_position(self):
+            return next(positions)
+
+    # Ohne Ziel-Angabe wäre die alte Position schon nach der 2. Meldung
+    # "stabil" - das MUSS mit Ziel-Angabe NICHT reichen, der Iterator muss
+    # bis zu den zielnahen Meldungen weiterlaufen (sonst wirft next() auf
+    # den erschöpften Iterator eine StopIteration).
+    goto_module._wait_for_settle(
+        _FakeMount(), target_ra_hours=8.0, target_dec_deg=50.0,
+        timeout_s=10.0, poll_interval_s=0.0, stable_reads_required=2,
+    )
+
+
+def test_wait_for_settle_without_target_keeps_old_stability_only_behavior(monkeypatch):
+    # Rückwärtskompatibilität: ohne target_ra_hours/target_dec_deg (z. B.
+    # move_relative() lieferte kein gültiges Ziel) bleibt die reine
+    # Stabilitätsprüfung wie vor dem Fix.
+    import backend.app.api.goto as goto_module
+
+    monkeypatch.setattr(goto_module.time, "sleep", lambda s: None)
+
+    positions = iter([(5.0, 30.0), (5.0, 30.0), (5.0, 30.0)])
+
+    class _FakeMount:
+        def get_position(self):
+            return next(positions)
+
+    goto_module._wait_for_settle(_FakeMount(), timeout_s=10.0, poll_interval_s=0.0, stable_reads_required=2)
+
+
+def test_wait_for_settle_gives_up_after_timeout_if_never_near_target(monkeypatch):
+    # Wie test_wait_for_settle_gives_up_after_timeout, aber mit Ziel-Angabe:
+    # die Montierung meldet eine stabile, aber falsche Position (z. B.
+    # Schrittverlust, siehe BACKLOG.md) - darf nach Timeout trotzdem nicht
+    # hängen/crashen, nur eine Log-Warnung und normale Rückkehr.
+    import backend.app.api.goto as goto_module
+
+    monkeypatch.setattr(goto_module.time, "sleep", lambda s: None)
+
+    call_count = 0
+
+    def _fake_monotonic():
+        nonlocal call_count
+        call_count += 1
+        return call_count * 5.0
+
+    monkeypatch.setattr(goto_module.time, "monotonic", _fake_monotonic)
+
+    class _FakeMountStableButFarFromTarget:
+        def get_position(self):
+            return (5.0, 30.0)  # stabil, aber weit weg vom Ziel unten
+
+    goto_module._wait_for_settle(
+        _FakeMountStableButFarFromTarget(), target_ra_hours=12.0, target_dec_deg=-20.0,
+        timeout_s=10.0, poll_interval_s=1.0,
+    )
