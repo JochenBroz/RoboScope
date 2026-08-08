@@ -233,7 +233,6 @@
     <div class="row">
       <input id="goto-name" type="text" placeholder="Zielobjekt (z. B. Deneb, M31, Jupiter, Mond)" />
       <button id="btn-goto" class="primary" onclick="runGoto()">Ziel anfahren</button>
-      <button id="btn-center" onclick="runCenter()">Feinzentrieren</button>
     </div>
     <div id="goto-result" class="hint">Noch kein Ziel angefahren.</div>
     <div class="hint">Nutzt die zuletzt berechnete RoboScope-Kalibrierung, um die reale
@@ -242,11 +241,20 @@
       Namensauflösung Internet (Sesame); Sonne, Mond und Planeten (Merkur bis Neptun)
       funktionieren offline über eine eingebaute Ephemeride. Asteroiden/Kometen werden
       (noch) nicht unterstützt.</div>
+
+    <div class="row" style="margin-top:14px;">
+      <button id="btn-center-step" onclick="centerStep()">Feinzentrieren: Schritt</button>
+      <button id="btn-center-next" onclick="centerStep()" disabled>Nächster Schritt</button>
+    </div>
     <div id="center-result" class="hint">Noch nicht feinzentriert.</div>
-    <div class="hint">"Feinzentrieren" nimmt nach dem GoTo ein Bild auf, löst es und fährt den
-      gemessenen Restfehler direkt an - ohne Kalibriermodell, rein aus dem tatsächlichen
-      Solve-Ergebnis. Wiederholt das bis zur Toleranz oder max. 3 Versuchen. Nutzt dasselbe
-      Zielfeld wie oben. Start/Stopp der fortlaufenden Serienaufnahme dazu: Kamera-Sektion.</div>
+    <div class="hint">Nimmt ein Bild auf, löst es und sendet - falls nötig - EINE Korrektur direkt
+      an (ohne Kalibriermodell, rein aus dem tatsächlichen Solve-Ergebnis), dann sofort Stopp.
+      Bewusst kein automatischer Loop mehr (siehe BACKLOG.md Phase 5, Bug 3): die tatsächliche
+      Slew-Geschwindigkeit der Montierung ist unbekannt, ein automatischer nächster Schritt
+      konnte loststarten, während die Montierung noch mit der vorherigen Korrektur beschäftigt
+      war. Stattdessen: warte, bis das Teleskop sichtbar stillsteht, dann "Nächster Schritt"
+      klicken - wiederholen, bis "konvergiert" gemeldet wird. Nutzt dasselbe Zielfeld wie oben.
+      Start/Stopp der fortlaufenden Serienaufnahme dazu: Kamera-Sektion.</div>
   </section>
   </div>
 
@@ -858,36 +866,52 @@ async function runGoto() {
   }
 }
 
-async function runCenter() {
+// Feinzentrieren läuft Schritt für Schritt statt automatisch in einem Loop
+// (siehe BACKLOG.md Phase 5, Bug 3, 2026-08-09): auf echter Hardware zeigte
+// sich, dass ein automatischer nächster Schritt starten konnte, während die
+// Montierung noch mit der vorherigen Korrekturbewegung beschäftigt war (die
+// tatsächliche Slew-Geschwindigkeit ist unbekannt, ein Timeout dafür also
+// reines Raten) - die Korrektur wurde dann von der Montierung ignoriert.
+// Ein Klick auf "Nächster Schritt" ist deshalb die einzige Auslöse-
+// Bedingung: der Mensch bestätigt visuell, dass das Teleskop stillsteht.
+let centerStepInFlight = false;
+
+async function centerStep() {
+  if (centerStepInFlight) return;
   const name = document.getElementById("goto-name").value.trim();
   const el = document.getElementById("center-result");
   if (!name) {
     log("Bitte Zielobjekt eingeben.", true);
     return;
   }
-  const btn = document.getElementById("btn-center");
-  btn.disabled = true;
-  el.textContent = "Feinzentriere auf " + name + " (kann mehrere Aufnahmen dauern)...";
+  const btnStep = document.getElementById("btn-center-step");
+  const btnNext = document.getElementById("btn-center-next");
+  centerStepInFlight = true;
+  btnStep.disabled = true;
+  btnNext.disabled = true;
+  el.textContent = "Nehme auf und löse...";
   try {
-    const r = await gotoApi("/center", jsonPost({ name }));
+    const r = await gotoApi("/center-step", jsonPost({ name }));
     let html =
-      (r.converged ? "Zentriert" : "Nicht konvergiert") + " &middot; Restfehler " +
-      (r.final_residual_arcsec != null ? r.final_residual_arcsec.toFixed(1) + '"' : "-") +
-      " &middot; " + r.steps.length + " Versuch(e) &middot; " + r.message;
-    if (r.steps.length) {
-      html += '<br><br><table><thead><tr><th>#</th><th>Aufnahme</th><th>Restfehler</th></tr></thead><tbody>' +
-        r.steps.map(s =>
-          `<tr><td>${s.iteration}</td><td>${s.capture_id}</td><td>${s.residual_arcsec.toFixed(1)}"</td></tr>`
-        ).join("") + '</tbody></table>';
+      (r.converged ? "Konvergiert" : "Korrektur gesendet") + " &middot; Restfehler " +
+      r.residual_arcsec.toFixed(1) + '"';
+    if (!r.converged && (r.applied_dra_deg !== 0 || r.applied_ddec_deg !== 0)) {
+      html += " &middot; gesendet: &Delta;RA " + r.applied_dra_deg.toFixed(3) + "° / &Delta;DEC " +
+        r.applied_ddec_deg.toFixed(3) + "°";
     }
+    html += "<br>" + r.message;
     el.innerHTML = html;
-    log(r.converged ? "Feinzentrieren erfolgreich." : "Feinzentrieren nicht konvergiert: " + r.message, !r.converged);
+    log(r.converged ? "Feinzentrieren konvergiert." : "Feinzentrieren-Korrektur gesendet - warte, bis die Montierung stillsteht.");
+    if (!r.converged) {
+      btnNext.disabled = false;
+    }
     await loadCaptures();
   } catch (e) {
-    el.textContent = "Feinzentrieren fehlgeschlagen.";
-    log("Feinzentrieren fehlgeschlagen: " + e.message, true);
+    el.textContent = "Feinzentrieren-Schritt fehlgeschlagen.";
+    log("Feinzentrieren-Schritt fehlgeschlagen: " + e.message, true);
   } finally {
-    btn.disabled = false;
+    centerStepInFlight = false;
+    btnStep.disabled = false;
   }
 }
 

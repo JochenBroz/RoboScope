@@ -217,6 +217,45 @@ class CenteringStepInfo(BaseModel):
     applied_ddec_deg: float
 
 
+class GotoCenterStepRequest(BaseModel):
+    """Wie GotoCenterRequest, aber für POST /api/goto/center-step: EIN
+    Feinzentrier-Schritt pro Aufruf (Aufnahme -> Solve -> ggf. Korrektur
+    senden -> sofort antworten), kein max_iterations/internes Warten - siehe
+    api/goto.py-Moduldoc (Bug 3, 2026-08-09) für den Hintergrund. Der
+    Aufrufer (Web-Interface) löst den nächsten Schritt erst aus, nachdem
+    visuell bestätigt wurde, dass die Montierung stillsteht."""
+
+    name: str | None = None
+    ra_hours: float | None = None
+    dec_deg: float | None = None
+    tolerance_arcsec: float = 90.0
+
+    @model_validator(mode="after")
+    def _exactly_one_target_spec(self) -> "GotoCenterStepRequest":
+        has_name = bool(self.name and self.name.strip())
+        has_coords = self.ra_hours is not None and self.dec_deg is not None
+        if has_name == has_coords:
+            raise ValueError("Entweder 'name' ODER 'ra_hours' + 'dec_deg' angeben (nicht beides, nicht keins).")
+        return self
+
+
+class GotoCenterStepResult(BaseModel):
+    target_name: str | None = None
+    real_ra_hours: float
+    real_dec_deg: float
+    converged: bool
+    residual_arcsec: float
+    capture_id: str
+    solved_ra_hours: float
+    solved_dec_deg: float
+    # Ungleich 0, falls eine Korrektur gesendet wurde (converged=False und
+    # die Zielposition gültig war) - 0/0, wenn bereits konvergiert oder die
+    # Korrekturbewegung fehlgeschlagen ist (siehe message).
+    applied_dra_deg: float = 0.0
+    applied_ddec_deg: float = 0.0
+    message: str = ""
+
+
 class GotoCenterResult(BaseModel):
     target_name: str | None = None
     real_ra_hours: float

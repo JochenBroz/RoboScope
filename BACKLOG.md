@@ -278,8 +278,11 @@
       Teleskop-RA/DEC selbst verfälscht, kann ihn kein Rotationsmodell
       reparieren - die empirische Delta-Korrektur schon, weil sie das
       tatsächliche Solve-Ergebnis nutzt statt eines Modells davon.
-      Web-Interface: "Feinzentrieren"-Button neben "Ziel anfahren", zeigt
-      Konvergenz + Restfehler pro Versuch.
+      Web-Interface: ursprünglich ein einzelner "Feinzentrieren"-Button
+      (automatischer Loop bis Konvergenz), seit Bug 3 (siehe unten,
+      2026-08-09) ersetzt durch "Feinzentrieren: Schritt" + "Nächster
+      Schritt" - ein Schritt pro Klick, `POST /api/goto/center-step`, kein
+      automatischer Loop mehr.
 - [x] Nachführung / periodische Korrektur ("Serienaufnahme") - `POST
       /api/goto/series/start` startet einen Hintergrund-Thread
       (`_SeriesRunner` in `api/goto.py`), der unbegrenzt Aufnahme → Solve →
@@ -345,6 +348,48 @@
       Aufnahme (die, anders als alle Folge-Iterationen, gar keinen Wartepunkt
       hatte) mitten in der Bewegung starten. Betrifft dieselben vier
       Aufrufer wie oben plus neu `goto_target()`.
+- [x] Bug 3 (2026-08-09, Feldtest auf Arcturus): trotz Bug-1+2-Fix blieb der
+      Restfehler über 3 automatische Feinzentrieren-Iterationen (`POST
+      /center`) praktisch konstant (~6700"-7100" statt sinkend) - Korrekturen
+      wurden berechnet und gesendet, kamen aber offenbar nicht physisch an.
+      Verdacht: bei größerem Restfehler (hier ~1.9°) braucht die Montierung
+      für die Korrekturbewegung länger als der damalige Timeout (20s) -
+      `_wait_for_settle()` gab auf, bevor die Bewegung fertig war, die
+      NÄCHSTE Iteration schickte ihre eigene Korrektur an eine noch
+      beschäftigte Montierung, die das "dumme" Protokoll (kein Queueing,
+      keine Bestätigung) vermutlich einfach verwarf. Da die tatsächliche
+      Slew-Geschwindigkeit unbekannt ist (Raten am Timeout also grundsätzlich
+      fragil), zwei Maßnahmen:
+      1. Default-Timeout in `_wait_for_settle()` großzügig auf 90s angehoben
+         (`auto_calibration.settle_timeout_s` in `config/telescopes.yaml`
+         ebenso) - Sicherheitsnetz für die weiterhin automatischen Pfade
+         (`auto_run()`, `goto_target()`, `_SeriesRunner`, die weiterhin
+         vorhandene automatische `POST /center`-Variante).
+      2. Neu: `POST /api/goto/center-step` - EIN Feinzentrier-Schritt pro
+         Aufruf (Aufnahme -> Solve -> ggf. Korrektur senden -> sofort
+         antworten), OHNE jedes interne Warten/Timeout-Raten. Das Web-
+         Interface ersetzt den bisherigen automatischen "Feinzentrieren"-
+         Button durch "Feinzentrieren: Schritt" + "Nächster Schritt" - der
+         nächste Schritt wird erst ausgelöst, wenn der Mensch per Auge
+         bestätigt (durch den Klick selbst), dass die Montierung wirklich
+         stillsteht. Das ist jetzt die empfohlene Variante für interaktive
+         Nutzung; `POST /center` (voll automatisch) bleibt als Backend-
+         Endpunkt bestehen (z. B. für Skripte/unbeaufsichtigten Betrieb),
+         wird aber im Web-Interface nicht mehr verwendet.
+- [x] Bug 4 (2026-08-08, Feldtest auf M13): Bug-3-Fix hat NICHT geholfen -
+      selbst mit dem neuen, rein manuellen `/center-step`-Workflow (der jedes
+      Timing-Problem ausschließt, da jeder Schritt erst per Klick ausgelöst
+      wird) blieb die Teleskop-Position über 4 bestätigte Schritte hinweg
+      exakt gleich. Test ergab: auch das Nudge-Pad bewegt beim ZWEITEN Klick
+      in Folge nichts mehr - Bug ist also nicht Feinzentrieren-spezifisch,
+      sondern betrifft `slew_to()`/das goto-Kommando (0x23) allgemein. Ein
+      "Stop" unmittelbar vor dem zweiten Nudge hat das Problem im Test
+      zuverlässig behoben. Vermutung: die Steuerung nimmt ein zweites "goto"
+      nicht an, solange sie noch im (nachgeführten) Zustand vom vorherigen
+      Ziel ist. Fix: `Exos2Mount.slew_to()` schickt jetzt vor jedem "goto"
+      sicherheitshalber ein "stop" (siehe mount_exos2.py) - betrifft damit
+      automatisch alle Aufrufer (Nudge-Pad, Feinzentrieren, Serienaufnahme,
+      GoTo, Kalibrier-Workflow) ohne weitere Änderungen an goto.py nötig.
 - [ ] Mechanische Ursache des im Feldtest beobachteten Restfehlers klären
       (Balance-Check in RA/DEC, ggf. Backlash-Kompensation der Handbox
       justieren) - Feinzentrieren behebt nur das Symptom pro GoTo, nicht

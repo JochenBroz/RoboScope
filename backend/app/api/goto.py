@@ -41,6 +41,18 @@ Modell davon. Wiederholt das bis zur Toleranz oder max_iterations, weil ein
 einzelner Korrekturschritt bei mechanischem Schrittverlust selbst wieder
 ungenau sein kann.
 
+POST /center-step: wie /center, aber EIN einzelner Schritt pro Aufruf, ohne
+internes Warten/Loop - siehe _wait_for_settle-Docstring (Bug 3, 2026-08-09):
+bei automatischem, mehrfach-hintereinander-Aufruf zeigte sich auf echter
+Hardware, dass Korrekturen bei größeren Restfehlern nicht ankamen, weil die
+Montierung für die Bewegung länger brauchte als der interne Timeout und die
+nächste Iteration ihre eigene Korrektur an eine noch beschäftigte Montierung
+schickte. /center-step gibt diese Entscheidung ("ist die Bewegung fertig?")
+an den Menschen zurück: das Web-Interface löst den nächsten Schritt erst
+aus, nachdem visuell bestätigt wurde, dass die Montierung stillsteht - die
+empfohlene Variante für interaktive Nutzung. /center bleibt als vollständig
+automatische Variante (z. B. für Skripte) bestehen.
+
 POST /series/start, /series/stop, GET /series/status (Serienaufnahme): wie
 Feinzentrieren, aber OHNE max_iterations/Toleranz-Abbruch - läuft als
 Hintergrund-Thread unbegrenzt weiter (Aufnahme -> Solve -> Delta-Nudge ->
@@ -82,6 +94,8 @@ from backend.app.models.schemas import (
     CenteringStepInfo,
     GotoCenterRequest,
     GotoCenterResult,
+    GotoCenterStepRequest,
+    GotoCenterStepResult,
     GotoTargetRequest,
     GotoTargetResult,
     SeriesStartRequest,
@@ -138,7 +152,7 @@ def _wait_for_settle(
     start_dec_deg: float | None = None,
     target_ra_hours: float | None = None,
     target_dec_deg: float | None = None,
-    timeout_s: float = 20.0,
+    timeout_s: float = 90.0,
     poll_interval_s: float = 1.0,
     stable_reads_required: int = 2,
     target_tolerance_arcsec: float = 1800.0,
@@ -194,6 +208,29 @@ def _wait_for_settle(
     Bewegung nicht bekannt ist) fällt die Funktion auf die reine
     Stabilitäts-/Ziel-Nähe-Prüfung zurück wie bisher; ohne target_ra_hours/
     target_dec_deg entsprechend auf die reine Stabilitätsprüfung.
+
+    WICHTIG (Bug 3, gefunden 2026-08-09, Feldtest auf Arcturus): selbst mit
+    Bug-1+2-Fix blieb der Restfehler über mehrere automatische Feinzentrieren-
+    Iterationen (`POST /center`) praktisch konstant (~6700"-7100" statt
+    sinkend) - die Korrekturen wurden zwar berechnet und gesendet, kamen aber
+    offenbar nicht physisch an. Verdacht: bei einem größeren Restfehler
+    (hier ~1.9°) braucht die Montierung für die Korrekturbewegung länger als
+    der damalige Timeout (20s) - `_wait_for_settle()` gab auf, bevor die
+    Bewegung fertig war, die NÄCHSTE Iteration schickte dann ihre eigene
+    Korrektur an eine noch beschäftigte Montierung, die das "dumme" Protokoll
+    (kein Queueing, keine Bestätigung, siehe Referenz-Treiber-Recherche vom
+    2026-08-08) vermutlich einfach verwarf. Da die tatsächliche Slew-
+    Geschwindigkeit dieser Montierung unbekannt ist (und mit reinem Raten am
+    Timeout nicht zuverlässig zu treffen), zwei Maßnahmen: (1) der Default-
+    Timeout wurde großzügig auf 90s angehoben (Sicherheitsnetz für die
+    automatischen Pfade: `auto_run()`, `goto_target()`, `_SeriesRunner`,
+    sowie die weiterhin vorhandene automatische `POST /center`-Variante);
+    (2) für Feinzentrieren gibt es zusätzlich `POST /center-step` - EIN
+    Schritt pro Aufruf, ohne jedes Warten/Timeout-Raten, weil das Web-
+    Interface stattdessen den Menschen visuell bestätigen lässt, wann die
+    Montierung wirklich stillsteht, bevor der nächste Schritt ausgelöst wird
+    (siehe dortige Dokumentation) - das ist die empfohlene, robuste Variante
+    für interaktive Nutzung.
 
     Best-effort: kein Fehler bei Timeout, nur eine Log-Warnung - lieber mit
     einem eventuell noch leicht unscharfen oder nicht ganz erreichten Bild
@@ -373,6 +410,72 @@ def goto_center(
         target_name=body.name, real_ra_hours=ra_hours, real_dec_deg=dec_deg,
         converged=False, final_residual_arcsec=steps[-1].residual_arcsec, steps=steps,
         message=f"Nicht konvergiert nach {body.max_iterations} Iteration(en) (Toleranz {body.tolerance_arcsec}\").",
+    )
+
+
+@router.post("/center-step", response_model=GotoCenterStepResult)
+def goto_center_step(
+    body: GotoCenterStepRequest,
+    mount: Exos2Mount = Depends(get_mount),
+    cam: AsiCamera = Depends(get_camera),
+):
+    """Ein einzelner Feinzentrier-Schritt: Aufnahme -> Solve -> falls nötig
+    eine Korrektur SENDEN -> sofort antworten. Kein internes Warten auf das
+    Einschwingen und kein Loop - der Aufrufer entscheidet selbst, wann der
+    nächste Schritt sicher ist (siehe Moduldoc, Bug 3 vom 2026-08-09, und
+    _wait_for_settle-Docstring für den vollen Hintergrund: geratene Timeouts
+    haben sich für größere Korrekturen als unzuverlässig erwiesen, weil die
+    tatsächliche Slew-Geschwindigkeit dieser Montierung unbekannt ist)."""
+    if not mount.is_connected:
+        raise HTTPException(status_code=409, detail="Montierung nicht verbunden")
+    if not cam.is_connected:
+        raise HTTPException(status_code=409, detail="Kamera nicht verbunden")
+
+    ra_hours, dec_deg = _resolve_target_radec(body.name, body.ra_hours, body.dec_deg)
+
+    capture_id = _do_capture(cam, mount)
+    solve_result = _do_solve(capture_id)
+
+    if not solve_result.success:
+        raise HTTPException(status_code=422, detail=f"Solve fehlgeschlagen: {solve_result.message}")
+
+    residual_arcsec = _angular_separation_arcsec(ra_hours, dec_deg, solve_result.ra_hours, solve_result.dec_deg)
+
+    if residual_arcsec <= body.tolerance_arcsec:
+        logger.info("Feinzentrieren-Schritt: konvergiert, Restfehler %.1f\".", residual_arcsec)
+        return GotoCenterStepResult(
+            target_name=body.name, real_ra_hours=ra_hours, real_dec_deg=dec_deg,
+            converged=True, residual_arcsec=residual_arcsec, capture_id=capture_id,
+            solved_ra_hours=solve_result.ra_hours, solved_dec_deg=solve_result.dec_deg,
+            message="Konvergiert - keine weitere Korrektur nötig.",
+        )
+
+    # Restfehler direkt als Teleskop-RA/DEC-Delta anfahren (kein Umweg über
+    # das Kalibriermodell - siehe Moduldoc oben zu /center).
+    dra_deg = _wrapped_ra_delta_hours(ra_hours, solve_result.ra_hours) * 15.0
+    ddec_deg = dec_deg - solve_result.dec_deg
+
+    _, _, ra_new, _ = mount.move_relative(dra_deg, ddec_deg)
+    if ra_new is None:
+        message = "Korrekturbewegung fehlgeschlagen (ungültige Zielposition oder Montierungsposition unbekannt)."
+        logger.warning("Feinzentrieren-Schritt: %s", message)
+        return GotoCenterStepResult(
+            target_name=body.name, real_ra_hours=ra_hours, real_dec_deg=dec_deg,
+            converged=False, residual_arcsec=residual_arcsec, capture_id=capture_id,
+            solved_ra_hours=solve_result.ra_hours, solved_dec_deg=solve_result.dec_deg,
+            message=message,
+        )
+
+    logger.info(
+        "Feinzentrieren-Schritt: Restfehler %.1f\", Korrektur RA %.3f°/DEC %.3f° gesendet.",
+        residual_arcsec, dra_deg, ddec_deg,
+    )
+    return GotoCenterStepResult(
+        target_name=body.name, real_ra_hours=ra_hours, real_dec_deg=dec_deg,
+        converged=False, residual_arcsec=residual_arcsec, capture_id=capture_id,
+        solved_ra_hours=solve_result.ra_hours, solved_dec_deg=solve_result.dec_deg,
+        applied_dra_deg=dra_deg, applied_ddec_deg=ddec_deg,
+        message="Korrektur gesendet - bitte warten, bis die Montierung sichtbar stillsteht, dann nächsten Schritt auslösen.",
     )
 
 

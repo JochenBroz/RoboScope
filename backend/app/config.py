@@ -98,8 +98,12 @@ class AutoCalibrationConfig(BaseModel):
     points: list[CalibrationPoint] = []
     # Wartezeit nach jedem GoTo, bis die Montierung als eingeschwungen gilt,
     # bevor aufgenommen wird - dieselbe Logik wie beim Feinzentrieren
-    # (api/goto.py: _wait_for_settle).
-    settle_timeout_s: float = 20.0
+    # (api/goto.py: _wait_for_settle). Großzügig bemessen (siehe dortige
+    # Bug-3-Dokumentation vom 2026-08-09): die tatsächliche Slew-
+    # Geschwindigkeit dieser Montierung ist unbekannt, ein zu kurzer Timeout
+    # lässt eine Aufnahme/den nächsten Punkt starten, während noch geslewt
+    # wird - schlimmer als ein paar Sekunden länger zu warten.
+    settle_timeout_s: float = 90.0
 
 
 class AppConfig(BaseModel):

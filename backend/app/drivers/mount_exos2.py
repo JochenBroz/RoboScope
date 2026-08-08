@@ -303,9 +303,19 @@ class Exos2Mount:
             return self._last_ra, self._last_dec
 
     def slew_to(self, ra_hours: float, dec_deg: float) -> None:
-        """Fährt die angegebene Teleskop-RA/DEC-Position an (GoTo)."""
+        """Fährt die angegebene Teleskop-RA/DEC-Position an (GoTo).
+
+        Wichtig (Feldtest 2026-08-08): Ein zweites "goto" in Folge wurde von
+        der Steuerung offenbar ignoriert, solange sie noch im (nachgeführten)
+        Zustand vom vorherigen Ziel war - weder Nudge-Pad noch Feinzentrieren
+        bewegten die Montierung beim zweiten Versuch. Ein "stop" unmittelbar
+        davor hat das im Test zuverlässig behoben (Stop -> Nudge hat danach
+        sofort wieder funktioniert). Deshalb schicken wir vor jedem goto
+        sicherheitshalber ein "stop" - kostet nichts, wenn die Montierung
+        ohnehin schon steht."""
         if not self.validate_coordinates(ra_hours, dec_deg):
             raise ValueError(f"RA/DEC außerhalb des gültigen Bereichs: {ra_hours}h, {dec_deg}°")
+        self.stop()
         self._write_float_command("goto", ra_hours, dec_deg)
 
     def stop(self) -> None:

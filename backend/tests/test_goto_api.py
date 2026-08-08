@@ -320,6 +320,133 @@ def test_goto_center_requires_exactly_one_spec(client, fake_mount, fake_camera):
     assert resp2.status_code == 422
 
 
+# ---------------------------------------------------------------------------
+# POST /api/goto/center-step (Feinzentrieren, EIN Schritt pro Aufruf) - siehe
+# BACKLOG.md Phase 5 (Bug 3, 2026-08-09): Feldtest zeigte, dass der Restfehler
+# über mehrere automatische /center-Iterationen NICHT sank (Korrekturen kamen
+# offenbar nicht an, vermutlich weil die Montierung für größere Bewegungen
+# länger brauchte als der interne Warte-Timeout und die nächste Iteration
+# ihre Korrektur an eine noch beschäftigte Montierung schickte). /center-step
+# löst genau EINE Runde aus und wartet NICHT intern - der Aufrufer (Mensch,
+# der visuell bestätigt) entscheidet, wann der nächste Schritt sicher ist.
+# ---------------------------------------------------------------------------
+
+
+def test_goto_center_step_without_mount_connection_fails(client, fake_camera):
+    resp = client.post("/api/goto/center-step", json={"ra_hours": 5.0, "dec_deg": 30.0})
+    assert resp.status_code == 409
+
+
+def test_goto_center_step_without_camera_connection_fails(client, fake_mount):
+    resp = client.post("/api/goto/center-step", json={"ra_hours": 5.0, "dec_deg": 30.0})
+    assert resp.status_code == 409
+
+
+def test_goto_center_step_converges_without_moving_mount(client, fake_mount, fake_camera, monkeypatch):
+    import backend.app.api.camera as camera_module
+
+    monkeypatch.setattr(camera_module.astap, "solve", lambda *a, **kw: _solve_ok(5.0, 30.0))
+    fake_mount._ra, fake_mount._dec = 5.0, 30.0
+
+    resp = client.post("/api/goto/center-step", json={"ra_hours": 5.0, "dec_deg": 30.0})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["converged"] is True
+    assert body["applied_dra_deg"] == pytest.approx(0.0)
+    assert body["applied_ddec_deg"] == pytest.approx(0.0)
+    # Montierung wurde NICHT bewegt (kein move_relative bei Konvergenz).
+    assert fake_mount._ra == pytest.approx(5.0, abs=1e-6)
+    assert fake_mount._dec == pytest.approx(30.0, abs=1e-6)
+
+
+def test_goto_center_step_sends_single_correction_and_returns_immediately(client, fake_mount, fake_camera, monkeypatch):
+    import backend.app.api.camera as camera_module
+
+    # Restfehler 0.1h RA / 0.5° DEC - wie im Feldtest-Szenario oben.
+    fake_mount._ra, fake_mount._dec = 5.0, 30.0
+    monkeypatch.setattr(camera_module.astap, "solve", lambda *a, **kw: _solve_ok(5.1, 30.5))
+
+    resp = client.post("/api/goto/center-step", json={"ra_hours": 5.0, "dec_deg": 30.0})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["converged"] is False
+    assert body["applied_dra_deg"] == pytest.approx(-1.5, abs=0.01)  # -0.1h * 15
+    assert body["applied_ddec_deg"] == pytest.approx(-0.5, abs=0.01)
+    assert "nächsten Schritt" in body["message"]
+    # Die EINE Korrektur wurde tatsächlich an die Montierung gesendet - ohne
+    # dass diese Funktion selbst weiterläuft/wartet/erneut aufnimmt.
+    assert fake_mount._ra == pytest.approx(4.9, abs=1e-6)
+    assert fake_mount._dec == pytest.approx(29.5, abs=1e-6)
+
+
+def test_goto_center_step_does_not_wait_for_settle(client, fake_mount, fake_camera, monkeypatch):
+    # Zentraler Unterschied zu /center: kein internes Warten zwischen
+    # Korrektur und Antwort - _wait_for_settle darf hier gar nicht aufgerufen
+    # werden (der Mensch entscheidet stattdessen, wann der nächste Schritt
+    # sicher ist).
+    import backend.app.api.camera as camera_module
+    import backend.app.api.goto as goto_module
+
+    fake_mount._ra, fake_mount._dec = 5.0, 30.0
+    monkeypatch.setattr(camera_module.astap, "solve", lambda *a, **kw: _solve_ok(5.1, 30.5))
+
+    calls = []
+    monkeypatch.setattr(goto_module, "_wait_for_settle", lambda mount, **kw: calls.append(kw))
+
+    resp = client.post("/api/goto/center-step", json={"ra_hours": 5.0, "dec_deg": 30.0})
+    assert resp.status_code == 200
+    assert calls == []
+
+
+def test_goto_center_step_solve_failure_returns_422(client, fake_mount, fake_camera, monkeypatch):
+    import backend.app.api.camera as camera_module
+    from backend.app.platesolve.astap import SolveResult
+
+    monkeypatch.setattr(
+        camera_module.astap, "solve", lambda *a, **kw: SolveResult(success=False, message="keine Lösung")
+    )
+
+    resp = client.post("/api/goto/center-step", json={"ra_hours": 5.0, "dec_deg": 30.0})
+    assert resp.status_code == 422
+
+
+def test_goto_center_step_by_name(client, fake_mount, fake_camera, monkeypatch):
+    import backend.app.api.camera as camera_module
+    import backend.app.api.goto as goto_module
+
+    monkeypatch.setattr(goto_module, "resolve_target", lambda name: (20.69, 45.28))
+    monkeypatch.setattr(camera_module.astap, "solve", lambda *a, **kw: _solve_ok(20.69, 45.28))
+
+    resp = client.post("/api/goto/center-step", json={"name": "Deneb"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["target_name"] == "Deneb"
+    assert body["converged"] is True
+
+
+def test_goto_center_step_requires_exactly_one_spec(client, fake_mount, fake_camera):
+    resp = client.post("/api/goto/center-step", json={})
+    assert resp.status_code == 422
+    resp2 = client.post("/api/goto/center-step", json={"name": "Deneb", "ra_hours": 1.0, "dec_deg": 1.0})
+    assert resp2.status_code == 422
+
+
+def test_goto_center_step_move_failure_reports_message_not_exception(client, fake_mount, fake_camera, monkeypatch):
+    import backend.app.api.camera as camera_module
+
+    fake_mount._ra, fake_mount._dec = 5.0, 30.0
+    # Solve-Ergebnis so weit weg, dass die berechnete Korrektur außerhalb des
+    # gültigen DEC-Bereichs (-90..90°) landen würde - move_relative() liefert
+    # dann (ra, dec, None, None) statt zu werfen.
+    monkeypatch.setattr(camera_module.astap, "solve", lambda *a, **kw: _solve_ok(5.0, -89.5))
+
+    resp = client.post("/api/goto/center-step", json={"ra_hours": 5.0, "dec_deg": 30.0})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["converged"] is False
+    assert "fehlgeschlagen" in body["message"]
+
+
 def test_wait_for_settle_returns_once_position_is_stable(monkeypatch):
     # Eigener Test für die Stabilitätserkennung selbst (unabhängig vom
     # autouse-Patch oben, der _wait_for_settle für die anderen Tests komplett
