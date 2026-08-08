@@ -149,17 +149,16 @@
       "Ziel anfahren"-Button, Anzeige realer + angefahrener Koordinaten).
 - [x] Verifikation/Feinzentrieren nach GoTo per erneutem Plate-Solve -
       `POST /api/goto/center`: nimmt auf, löst, fährt den gemessenen
-      Restfehler direkt als Teleskop-RA/DEC-Delta an (kein Umweg über das
-      Kalibriermodell), wiederholt bis Toleranz oder max_iterations.
-      Hintergrund: Feldtest zeigte einen systematischen Restfehler bei M51,
-      der auch mit vielen zusätzlichen Kalibrierpunkten nicht kleiner wurde
-      - Verdacht auf mechanischen Schrittverlust (Balance) statt
-      Kalibrierungsfehler, siehe Chat vom 2026-08-07. Da so ein Fehler die
-      Teleskop-RA/DEC selbst verfälscht, kann ihn kein Rotationsmodell
-      reparieren - die empirische Delta-Korrektur schon, weil sie das
-      tatsächliche Solve-Ergebnis nutzt statt eines Modells davon.
-      Web-Interface: "Feinzentrieren"-Button neben "Ziel anfahren", zeigt
-      Konvergenz + Restfehler pro Versuch.
+      Restfehler als Teleskop-RA/DEC-Delta an, wiederholt bis Toleranz oder
+      max_iterations. Hintergrund: Feldtest zeigte einen systematischen
+      Restfehler bei M51, der auch mit vielen zusätzlichen Kalibrierpunkten
+      nicht kleiner wurde - Verdacht auf mechanischen Schrittverlust
+      (Balance) statt Kalibrierungsfehler, siehe Chat vom 2026-08-07. Da so
+      ein Fehler die Teleskop-RA/DEC selbst verfälscht, kann ihn kein
+      Rotationsmodell reparieren - die empirische Delta-Korrektur schon,
+      weil sie das tatsächliche Solve-Ergebnis nutzt statt eines Modells
+      davon. Web-Interface: "Feinzentrieren"-Button neben "Ziel anfahren",
+      zeigt Konvergenz + Restfehler pro Versuch.
 - [ ] Nachführung (aktuell nur einmaliges Anfahren, kein Tracking-Ausgleich
       über die Zeit)
 - [ ] Periodische Korrektur / Re-Kalibrierung, da Teleskop-RA/DEC durch
@@ -168,19 +167,34 @@
       (Balance-Check in RA/DEC, ggf. Backlash-Kompensation der Handbox
       justieren) - Feinzentrieren behebt nur das Symptom pro GoTo, nicht
       die Ursache
-- [ ] Bug 4 (2026-08-08/09, mehrere Feldtests): jedes goto-Kommando außer
-      dem ersten in einer Session scheint von der Steuerung ignoriert zu
-      werden - betrifft Feinzentrieren genauso wie das Nudge-Pad. Diagnose-
-      Logging (2026-08-09, mount_exos2.py) hat eine veraltete Cache-Position
-      als Ursache ausgeschlossen: die Positionsmeldungen waren bei jeder
-      Korrektur nachweislich frisch (< 1.1s alt), die Montierung bewegte
-      sich trotzdem nicht. Ein manueller Test (Stop-Klick, dann - zeitlich
-      versetzt - Nudge-Klick) hat das GoTo-Problem zuverlässig behoben; ein
-      automatischer Nachbau ohne Pause (stop() direkt gefolgt von goto())
-      hat es dagegen verschlimmert (Montierung blieb komplett stehen).
-      Aktueller Versuch: `slew_to()` sendet jetzt stop() + eine kurze Pause
-      (`_STOP_BEFORE_GOTO_PAUSE_S`, 1.5s) vor jedem goto - Stand 2026-08-09
-      noch nicht an echter Hardware verifiziert.
+- [x] Bug 4/5 (2026-08-08/09, mehrere Feldtests an M13, Nacht durchgetestet):
+      Feinzentrieren konvergierte nie, Restfehler blieb bei ~6400" bzw.
+      wuchs sogar nach manueller Zentrierung von Hand. Über die Nacht
+      mehrfach fälschlich als Hardware-/Timing-Problem vermutet und wieder
+      verworfen (Diagnose-Logging schloss eine veraltete Cache-Position
+      aus; ein Experiment mit stop()+Pause vor jedem goto brachte keine
+      Besserung und wurde wieder entfernt, siehe Git-Historie von
+      mount_exos2.py). Tatsächliche Ursache (gefunden 2026-08-09, dank
+      Beobachtung: Montierung bestätigt auch kleine Schritte hörbar per
+      Signalton - kein Protokollproblem): die Korrektur-Berechnung in
+      `api/goto.py` hat das reale RA/DEC-Delta (Ziel minus Solve-Ergebnis)
+      UNKORRIGIERT direkt als Teleskop-RA/DEC-Delta verwendet. Das
+      ignoriert die Achsfehlstellung zwischen Teleskop- und realem
+      Koordinatensystem und funktioniert nur für sehr kleine Restwinkel
+      (die ursprüngliche Näherung war explizit nur dafür gedacht) - bei
+      einer noch groben Kalibrierung (hier ~1.6° Polfehler) sind die
+      nötigen Korrekturen selbst >1° groß, die Näherung bricht dann
+      systematisch (nicht nur ungenau) zusammen und fährt reproduzierbar
+      zur selben falschen Position. Fix: `_scope_frame_correction()` in
+      `api/goto.py` rechnet Ziel UND Solve-Ergebnis JEWEILS per
+      `CalibrationModel.real_to_scope()` einzeln ins Teleskop-System um und
+      bildet die Differenz ERST DORT - `/center` braucht dafür jetzt (wie
+      `/target`) ein vorhandenes Kalibriermodell. Regressionstest in
+      `test_goto_api.py` (`test_scope_frame_correction_converges_despite_
+      large_pole_error`) baut das Feldtest-Szenario nach und zeigt: neue
+      Rechnung konvergiert praktisch exakt, alte (naive) Rechnung bleibt
+      >20x schlechter. Stand 2026-08-09, noch nicht an echter Hardware
+      verifiziert.
 
 ## Phase 6 – Web-Interface
 - [x] Grundgerüst: FastAPI liefert `frontend/index.html` unter `/` mit aus,

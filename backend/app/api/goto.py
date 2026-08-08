@@ -25,16 +25,36 @@ Balance -> Motor verliert unter Last vereinzelt Schritte), was die
 Teleskop-RA/DEC selbst (die Grundlage JEDES Kalibriermodells) verfälscht,
 bevor sie überhaupt in den Fit eingeht. Kein Rotationsmodell kann das
 reparieren. Der Ausweg: nach dem GoTo ein Bild aufnehmen, per ASTAP lösen,
-den realen Restfehler (Soll- vs. Ist-Himmelsposition) direkt 1:1 als
-Teleskop-RA/DEC-Delta anfahren (`mount.move_relative`) - ohne nochmal durchs
-Rotationsmodell zu gehen. Für die kleinen Restwinkel (typischerweise wenige
-Bogenminuten) ist die Näherung "Delta in echten Koordinaten ==  Delta in
-Teleskop-Koordinaten" mehr als gut genug, und sie ist unabhängig davon, ob
-der Restfehler von Polfehler, Backlash, Schrittverlust oder sonst etwas
-kommt - sie korrigiert das tatsächlich beobachtete Ergebnis, nicht ein
-Modell davon. Wiederholt das bis zur Toleranz oder max_iterations, weil ein
-einzelner Korrekturschritt bei mechanischem Schrittverlust selbst wieder
-ungenau sein kann.
+den realen Restfehler (Soll- vs. Ist-Himmelsposition) als Teleskop-RA/DEC-
+Delta anfahren (`mount.move_relative`). Wiederholt das bis zur Toleranz oder
+max_iterations, weil ein einzelner Korrekturschritt bei mechanischem
+Schrittverlust selbst wieder ungenau sein kann.
+
+WICHTIG (Bugfix 2026-08-09, mehrere Feldtests an M13): ursprünglich wurde
+das reale RA/DEC-Delta (Ziel minus Solve-Ergebnis, beide im ECHTEN
+Himmelskoordinatensystem) direkt 1:1 als Teleskop-RA/DEC-Delta an
+`mount.move_relative()` übergeben, mit der Begründung "für kleine
+Restwinkel ist die Näherung Delta-in-echten-Koordinaten == Delta-in-
+Teleskop-Koordinaten gut genug". Das stimmt nur, wenn die Restwinkel
+tatsächlich klein sind UND/ODER die Achsfehlstellung zwischen beiden
+Systemen klein ist - bei einer noch groben Kalibrierung (im Feldtest: ~1.6°
+Polfehler) sind die nötigen Korrekturen selbst schon >1°, in der
+Größenordnung der Achsfehlstellung. Die Näherung bricht dann nicht nur
+ungenau, sondern systematisch falsch zusammen: die Montierung fuhr
+reproduzierbar zu derselben falschen Position, unabhängig vom Startpunkt
+(auch nach manueller Zentrierung von Hand) - ein starkes Indiz dafür, dass
+die Korrektur in die falsche Richtung/Größe gerechnet wurde, nicht dass ein
+Hardware-/Timing-Problem vorlag (das wurde in derselben Nacht mehrfach
+fälschlich vermutet und wieder verworfen, siehe BACKLOG.md).
+
+Fix: beide Punkte (Ziel-RA/DEC und Solve-Ergebnis-RA/DEC) werden zuerst
+JEWEILS per `CalibrationModel.real_to_scope()` ins Teleskop-System
+umgerechnet, und ERST DORT wird die Differenz gebildet (`_scope_frame_
+correction()`). Das berücksichtigt die Drehung zwischen beiden Systemen
+korrekt, egal wie groß der Restfehler ist - für kleine Restwinkel praktisch
+identisch zur alten (jetzt entfernten) naiven Rechnung, für große macht es
+den entscheidenden Unterschied. `/center` braucht dafür (anders als vorher)
+ein vorhandenes Kalibriermodell, genau wie `/target`.
 
 Nachführung/periodische Korrektur während des Trackens (BACKLOG.md Phase 5,
 weitere Punkte) sind noch nicht implementiert.
@@ -109,6 +129,36 @@ def _angular_separation_arcsec(ra1_hours: float, dec1_deg: float, ra2_hours: flo
     c1 = SkyCoord(ra=ra1_hours * u.hourangle, dec=dec1_deg * u.deg)
     c2 = SkyCoord(ra=ra2_hours * u.hourangle, dec=dec2_deg * u.deg)
     return float(c1.separation(c2).arcsec)
+
+
+def _scope_frame_correction(
+    model: CalibrationModel,
+    location,
+    time,
+    target_real_ra_hours: float,
+    target_real_dec_deg: float,
+    solved_real_ra_hours: float,
+    solved_real_dec_deg: float,
+) -> tuple[float, float]:
+    """Korrektur-Delta für `mount.move_relative()` - siehe Moduldoc (Bugfix
+    2026-08-09) für den Hintergrund. NICHT die naive Differenz der realen
+    RA/DEC (Ziel minus Solve-Ergebnis) direkt verwenden - das ignoriert die
+    Achsfehlstellung zwischen Teleskop- und realem Koordinatensystem und
+    führt bei größeren Restfehlern reproduzierbar in die falsche Richtung.
+    Stattdessen: Ziel UND Solve-Ergebnis werden je für sich per
+    `CalibrationModel.real_to_scope()` ins Teleskop-System umgerechnet, und
+    ERST DORT wird die Differenz gebildet - das berücksichtigt die Drehung
+    korrekt, unabhängig von der Größe des Restfehlers. RA-Delta über den
+    24h-Ring kürzest umgerechnet (wie beim alten Code), DEC-Delta direkt."""
+    scope_target_ra, scope_target_dec = model.real_to_scope(
+        target_real_ra_hours, target_real_dec_deg, location, time
+    )
+    scope_solved_ra, scope_solved_dec = model.real_to_scope(
+        solved_real_ra_hours, solved_real_dec_deg, location, time
+    )
+    dra_deg = _wrapped_ra_delta_hours(scope_target_ra, scope_solved_ra) * 15.0
+    ddec_deg = scope_target_dec - scope_solved_dec
+    return dra_deg, ddec_deg
 
 
 def _wait_for_settle(
@@ -202,6 +252,11 @@ def goto_center(
         raise HTTPException(status_code=409, detail="Kamera nicht verbunden")
 
     ra_hours, dec_deg = _resolve_target_radec(body.name, body.ra_hours, body.dec_deg)
+    # Für die Umrechnung des Korrektur-Deltas ins Teleskop-System (siehe
+    # Moduldoc, Bugfix 2026-08-09) - anders als vorher braucht /center damit
+    # jetzt ein vorhandenes Kalibriermodell, genau wie /target.
+    model = _load_calibration()
+    location = location_from_config(get_config().site)
 
     steps: list[CenteringStepInfo] = []
     for iteration in range(1, body.max_iterations + 1):
@@ -241,11 +296,12 @@ def goto_center(
                 message=f"Konvergiert nach {iteration} Iteration(en).",
             )
 
-        # Restfehler direkt als Teleskop-RA/DEC-Delta anfahren (kein Umweg
-        # über das Kalibriermodell - siehe Moduldoc oben). RA-Delta über den
-        # 24h-Ring kürzest umgerechnet, DEC-Delta direkt.
-        dra_deg = _wrapped_ra_delta_hours(ra_hours, solve_result.ra_hours) * 15.0
-        ddec_deg = dec_deg - solve_result.dec_deg
+        # Korrektur-Delta ins Teleskop-System umrechnen (siehe Moduldoc,
+        # Bugfix 2026-08-09 - NICHT mehr die naive reale Differenz direkt
+        # verwenden).
+        dra_deg, ddec_deg = _scope_frame_correction(
+            model, location, now_utc(), ra_hours, dec_deg, solve_result.ra_hours, solve_result.dec_deg
+        )
 
         steps.append(
             CenteringStepInfo(

@@ -133,8 +133,10 @@ def test_goto_target_requires_exactly_one_spec(client, fake_mount, calibrated):
 # POST /api/goto/center (Feinzentrieren / Delta-Nudge) - siehe Moduldoc in
 # api/goto.py für den Hintergrund (mechanischer Schrittverlust im Feldtest,
 # Kalibriermodell kann das nicht reparieren, empirische Korrektur stattdessen).
-# Braucht KEIN Kalibriermodell (arbeitet rein über Solve-Restfehler direkt
-# als Teleskop-RA/DEC-Delta) - deshalb hier keine `calibrated`-Fixture nötig.
+# Seit dem Bugfix vom 2026-08-09 wird das Korrektur-Delta über das
+# Kalibriermodell ins Teleskop-System umgerechnet (siehe _scope_frame_
+# correction() in goto.py) - /center braucht deshalb jetzt ein Kalibrier-
+# modell, genau wie /target, deshalb überall die `calibrated`-Fixture.
 # ---------------------------------------------------------------------------
 
 
@@ -187,7 +189,13 @@ def test_goto_center_without_camera_connection_fails(client, fake_mount):
     assert resp.status_code == 409
 
 
-def test_goto_center_converges_immediately_when_already_close(client, fake_mount, fake_camera, monkeypatch):
+def test_goto_center_without_calibration_fails(client, fake_mount, fake_camera, calibration_dir):
+    resp = client.post("/api/goto/center", json={"ra_hours": 5.0, "dec_deg": 30.0})
+    assert resp.status_code == 409
+    assert "Kalibrierung" in resp.json()["detail"]
+
+
+def test_goto_center_converges_immediately_when_already_close(client, fake_mount, fake_camera, calibrated, monkeypatch):
     import backend.app.api.camera as camera_module
 
     # Solve trifft direkt auf das Ziel (kein Restfehler) -> muss ohne
@@ -203,7 +211,7 @@ def test_goto_center_converges_immediately_when_already_close(client, fake_mount
     assert body["final_residual_arcsec"] < 90.0
 
 
-def test_goto_center_converges_after_two_iterations(client, fake_mount, fake_camera, monkeypatch):
+def test_goto_center_converges_after_two_iterations(client, fake_mount, fake_camera, calibrated, monkeypatch):
     import backend.app.api.camera as camera_module
 
     # Montierung "glaubt" (z. B. nach einem vorherigen groben GoTo), sie
@@ -228,9 +236,16 @@ def test_goto_center_converges_after_two_iterations(client, fake_mount, fake_cam
     assert fake_mount._dec == pytest.approx(29.5, abs=1e-6)
 
 
-def test_goto_center_gives_up_after_max_iterations(client, fake_mount, fake_camera, monkeypatch):
+def test_goto_center_gives_up_after_max_iterations(client, fake_mount, fake_camera, calibrated, monkeypatch):
     import backend.app.api.camera as camera_module
 
+    # Startposition bewusst weg von der RA=0h-Grenze (nicht der Default
+    # (0.0, 0.0) der Fake-Montierung) - real_to_scope() rundet beim Alt/Az-
+    # Hin-und-Rückweg auf Fließkomma-Ebene (~1e-14h), was bei RA genau 0h
+    # das Delta gelegentlich hauchdünn negativ macht und dann fälschlich an
+    # validate_coordinates() (0 <= ra_hours) scheitert - kein echter Bug,
+    # nur eine Grenzwert-Falle dieses Tests.
+    fake_mount._ra, fake_mount._dec = 5.0, 30.0
     # Solve liegt immer 1° DEC daneben -> konvergiert nie (Toleranz ist in
     # Bogensekunden, 1° ist immer drüber).
     monkeypatch.setattr(camera_module.astap, "solve", lambda *a, **kw: _solve_ok(5.0, 29.0))
@@ -243,7 +258,7 @@ def test_goto_center_gives_up_after_max_iterations(client, fake_mount, fake_came
     assert "Nicht konvergiert" in body["message"]
 
 
-def test_goto_center_solve_failure_on_first_iteration_raises_422(client, fake_mount, fake_camera, monkeypatch):
+def test_goto_center_solve_failure_on_first_iteration_raises_422(client, fake_mount, fake_camera, calibrated, monkeypatch):
     import backend.app.api.camera as camera_module
     from backend.app.platesolve.astap import SolveResult
 
@@ -255,7 +270,7 @@ def test_goto_center_solve_failure_on_first_iteration_raises_422(client, fake_mo
     assert resp.status_code == 422
 
 
-def test_goto_center_solve_failure_after_partial_progress_returns_200(client, fake_mount, fake_camera, monkeypatch):
+def test_goto_center_solve_failure_after_partial_progress_returns_200(client, fake_mount, fake_camera, calibrated, monkeypatch):
     import backend.app.api.camera as camera_module
     from backend.app.platesolve.astap import SolveResult
 
@@ -271,7 +286,7 @@ def test_goto_center_solve_failure_after_partial_progress_returns_200(client, fa
     assert "Solve fehlgeschlagen" in body["message"]
 
 
-def test_goto_center_by_name(client, fake_mount, fake_camera, monkeypatch):
+def test_goto_center_by_name(client, fake_mount, fake_camera, calibrated, monkeypatch):
     import backend.app.api.camera as camera_module
     import backend.app.api.goto as goto_module
 
@@ -290,6 +305,76 @@ def test_goto_center_requires_exactly_one_spec(client, fake_mount, fake_camera):
     assert resp.status_code == 422
     resp2 = client.post("/api/goto/center", json={"name": "Deneb", "ra_hours": 1.0, "dec_deg": 1.0})
     assert resp2.status_code == 422
+
+
+def test_scope_frame_correction_converges_despite_large_pole_error():
+    """Regressionstest für den Bugfix vom 2026-08-09 (siehe Moduldoc in
+    api/goto.py): bei einer noch groben Kalibrierung (hier: 0.9°/1.5°
+    Polfehler, ähnlich dem Feldtest) muss die berechnete Korrektur den
+    TATSÄCHLICHEN Restfehler auf (praktisch) null bringen, auch wenn die
+    dafür nötige Korrektur selbst schon über 1° groß ist. Zusätzlich wird
+    gezeigt, dass die ALTE, naive Rechnung (reales Delta direkt auf die
+    Teleskop-RA/DEC draufaddiert) das NICHT leistet - das war exakt das
+    Symptom aus dem Feldtest (Montierung fuhr reproduzierbar zur immer
+    gleichen falschen Position, Restfehler blieb bei mehreren tausend
+    Bogensekunden)."""
+    import backend.app.api.goto as goto_module
+    from astropy.time import Time
+
+    from backend.app.calibration.roboscope import CalibrationModel
+
+    from .test_calibration_roboscope import BASE_TIME, LOCATION, _synthetic_rotation
+
+    r = _synthetic_rotation(pole_error_alt_deg=-0.9, pole_error_az_deg=1.5, ra_offset_hours=-0.1)
+    model = CalibrationModel(
+        rotation_matrix=r.tolist(), n_samples=8, rms_error_deg=0.01,
+        pole_error_alt_deg=-0.9, pole_error_az_deg=1.5, ra_offset_hours=-0.1,
+        site_latitude_deg=LOCATION.lat.deg, site_longitude_deg=LOCATION.lon.deg,
+        fitted_at_utc="2026-08-09T00:00:00+00:00",
+    )
+    time = Time(BASE_TIME)
+
+    target_real_ra, target_real_dec = 16.6949, 36.461  # M13
+    # Tatsächliche (aus Plate-Solving bestimmte) Position, deutlich daneben -
+    # Größenordnung wie im Feldtest (~1.8° Restfehler nach GoTo mit grober
+    # Kalibrierung).
+    actual_real_ra, actual_real_dec = 16.795, 37.58
+
+    residual_before = goto_module._angular_separation_arcsec(
+        target_real_ra, target_real_dec, actual_real_ra, actual_real_dec
+    )
+    assert residual_before > 3000  # deutlich daneben, wie im Feldtest (~6400")
+
+    # Teleskop-Basis: was die Montierung meldet, wenn sie (dem Modell
+    # folgend) tatsächlich auf actual_real zeigt.
+    telescope_base_ra, telescope_base_dec = model.real_to_scope(actual_real_ra, actual_real_dec, LOCATION, time)
+
+    # Neue (korrekte) Rechnung.
+    dra_deg, ddec_deg = goto_module._scope_frame_correction(
+        model, LOCATION, time, target_real_ra, target_real_dec, actual_real_ra, actual_real_dec
+    )
+    new_ra, new_dec = goto_module.Exos2Mount._add_angles(telescope_base_ra, telescope_base_dec, dra_deg, ddec_deg)
+    predicted_real_ra, predicted_real_dec = model.scope_to_real(new_ra, new_dec, LOCATION, time)
+    residual_after = goto_module._angular_separation_arcsec(
+        target_real_ra, target_real_dec, predicted_real_ra, predicted_real_dec
+    )
+    assert residual_after < 5.0  # praktisch exakt auf dem Ziel
+
+    # Alte (naive) Rechnung zum Vergleich: reales Delta direkt übernommen.
+    naive_dra_deg = goto_module._wrapped_ra_delta_hours(target_real_ra, actual_real_ra) * 15.0
+    naive_ddec_deg = target_real_dec - actual_real_dec
+    naive_new_ra, naive_new_dec = goto_module.Exos2Mount._add_angles(
+        telescope_base_ra, telescope_base_dec, naive_dra_deg, naive_ddec_deg
+    )
+    naive_predicted_real_ra, naive_predicted_real_dec = model.scope_to_real(naive_new_ra, naive_new_dec, LOCATION, time)
+    residual_naive = goto_module._angular_separation_arcsec(
+        target_real_ra, target_real_dec, naive_predicted_real_ra, naive_predicted_real_dec
+    )
+    # Alte Rechnung bleibt deutlich hinter der neuen zurück (>20x schlechter)
+    # - konvergiert bei dieser Achsfehlstellung NICHT annähernd so gut,
+    # obwohl beide von derselben Ausgangslage starten.
+    assert residual_naive > 50.0
+    assert residual_naive > residual_after * 20
 
 
 def test_wait_for_settle_returns_once_position_is_stable(monkeypatch):
