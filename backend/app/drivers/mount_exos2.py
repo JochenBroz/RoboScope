@@ -283,8 +283,23 @@ class Exos2Mount:
             self._site_ready.set()
         elif report_id == self._REPORT_POSITION:
             with self._state_lock:
+                now = time.monotonic()
+                # Diagnose (2026-08-09, siehe BACKLOG.md Bug 4/5): protokolliert
+                # Lücken im automatischen Positions-Reporting. Laut Referenz-
+                # Treiber-Doku stellt die Steuerung das Reporting nach einem
+                # ungültigen Kommando ein, bis wieder ein gültiges Kommando
+                # gesendet wird - taucht so eine Lücke im Log auf, während
+                # zeitgleich eine Korrektur "ins Leere" ging, ist das ein
+                # starkes Indiz für eine veraltete Cache-Basis statt eines
+                # Bewegungsproblems.
+                if self._last_position_at is not None and now - self._last_position_at > 3.0:
+                    logger.warning(
+                        "Positionsmeldung nach %.1fs Pause wieder eingetroffen (zuvor RA/DEC %.4fh/%.3f°, "
+                        "jetzt %.4fh/%.3f°) - Reporting war offenbar unterbrochen.",
+                        now - self._last_position_at, self._last_ra, self._last_dec, val1, val2,
+                    )
                 self._last_ra, self._last_dec = val1, val2
-                self._last_position_at = time.monotonic()
+                self._last_position_at = now
         # Andere/unbekannte IDs (z. B. Echo eigener Kommandos) werden ignoriert.
 
     # -- Öffentliche API ------------------------------------------------------
@@ -327,9 +342,26 @@ class Exos2Mount:
     def move_relative(self, dra_deg: float, ddec_deg: float):
         """Bewegt relativ zur aktuellen (gecachten) Position (kleine
         Korrektur-Slews via GoTo, kein natives Jog-Kommando)."""
+        with self._state_lock:
+            base_age_s = None if self._last_position_at is None else time.monotonic() - self._last_position_at
         ra, dec = self.get_position()
         if ra is None or dec is None:
+            logger.warning(
+                "move_relative(ΔRA %.3f°/ΔDEC %.3f°): keine/zu alte Positionsmeldung (Alter %s) - abgebrochen.",
+                dra_deg, ddec_deg, "unbekannt" if base_age_s is None else f"{base_age_s:.1f}s",
+            )
             return None, None, None, None
+        # Diagnose (2026-08-09, siehe BACKLOG.md Bug 4/5): protokolliert, auf
+        # welcher Basis-Position (und wie alt diese Meldung war) eine
+        # Korrektur aufsetzt - Feldtests zeigten Korrekturen, die den Fehler
+        # vergrößert statt verkleinert haben (267" -> 6229"), was für eine
+        # veraltete/falsche Basis statt einer fehlerhaften Delta-Berechnung
+        # spricht. Mit diesem Log lässt sich das beim nächsten Mal direkt
+        # nachweisen statt nur vermuten.
+        logger.info(
+            "move_relative: Basis Teleskop-RA/DEC %.4fh/%.3f° (Alter der Meldung %.1fs), Korrektur ΔRA %.3f°/ΔDEC %.3f°",
+            ra, dec, base_age_s if base_age_s is not None else -1.0, dra_deg, ddec_deg,
+        )
         ra_new, dec_new = self._add_angles(ra, dec, dra_deg, ddec_deg)
         if not self.validate_coordinates(ra_new, dec_new):
             return ra, dec, None, None
