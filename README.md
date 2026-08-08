@@ -57,6 +57,18 @@ RoboScope/
 └── legacy_exos2/        Ausgangscode aus dem bestehenden Exos2-Repo
 ```
 
+## Starten
+
+```
+scripts/setup_dev.sh                              # einmalig: Environment + config/telescopes.yaml anlegen
+uvicorn backend.app.main:app --reload              # Backend starten
+```
+
+Web-Interface danach unter [http://localhost:8000](http://localhost:8000) (liefert
+`frontend/index.html` gleich mit aus, kein separater Frontend-Server nötig).
+Vor dem ersten Start `config/telescopes.yaml` mit den eigenen Standort-/Profildaten
+ausfüllen (wird von `setup_dev.sh` aus `config/telescopes.example.yaml` angelegt).
+
 ## Status
 
 Projekt-Grundgerüst. Siehe [BACKLOG.md](BACKLOG.md) für den aktuellen
