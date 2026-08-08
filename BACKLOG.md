@@ -168,6 +168,19 @@
       (Balance-Check in RA/DEC, ggf. Backlash-Kompensation der Handbox
       justieren) - Feinzentrieren behebt nur das Symptom pro GoTo, nicht
       die Ursache
+- [ ] Bug 4 (2026-08-08/09, mehrere Feldtests): jedes goto-Kommando außer
+      dem ersten in einer Session scheint von der Steuerung ignoriert zu
+      werden - betrifft Feinzentrieren genauso wie das Nudge-Pad. Diagnose-
+      Logging (2026-08-09, mount_exos2.py) hat eine veraltete Cache-Position
+      als Ursache ausgeschlossen: die Positionsmeldungen waren bei jeder
+      Korrektur nachweislich frisch (< 1.1s alt), die Montierung bewegte
+      sich trotzdem nicht. Ein manueller Test (Stop-Klick, dann - zeitlich
+      versetzt - Nudge-Klick) hat das GoTo-Problem zuverlässig behoben; ein
+      automatischer Nachbau ohne Pause (stop() direkt gefolgt von goto())
+      hat es dagegen verschlimmert (Montierung blieb komplett stehen).
+      Aktueller Versuch: `slew_to()` sendet jetzt stop() + eine kurze Pause
+      (`_STOP_BEFORE_GOTO_PAUSE_S`, 1.5s) vor jedem goto - Stand 2026-08-09
+      noch nicht an echter Hardware verifiziert.
 
 ## Phase 6 – Web-Interface
 - [x] Grundgerüst: FastAPI liefert `frontend/index.html` unter `/` mit aus,

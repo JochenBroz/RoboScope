@@ -125,6 +125,15 @@ class Exos2Mount:
     _REPORT_POSITION = 0xFF
     # Nach dieser Zeit ohne neue Positionsmeldung gilt die letzte Position als veraltet.
     _POSITION_STALE_AFTER_S = 5.0
+    # Experimentell, Stand 2026-08-09 (siehe slew_to()-Docstring, BACKLOG.md
+    # Bug 4): Pause zwischen "stop" und dem folgenden "goto", um die Lücke
+    # nachzubilden, die bei einem erfolgreichen manuellen Test (Stop-Klick,
+    # dann - zeitlich versetzt - Nudge-Klick) zwischen beiden Kommandos lag.
+    # Ein vorheriger Versuch OHNE Pause (stop() direkt gefolgt von goto())
+    # hat die Montierung im Feldtest komplett zum Stillstand gebracht statt
+    # das Problem zu beheben - Verdacht: die Steuerung braucht Zeit, um den
+    # Stop tatsächlich zu verarbeiten, bevor sie ein neues Kommando annimmt.
+    _STOP_BEFORE_GOTO_PAUSE_S = 1.5
 
     def __init__(
         self,
@@ -318,9 +327,25 @@ class Exos2Mount:
             return self._last_ra, self._last_dec
 
     def slew_to(self, ra_hours: float, dec_deg: float) -> None:
-        """Fährt die angegebene Teleskop-RA/DEC-Position an (GoTo)."""
+        """Fährt die angegebene Teleskop-RA/DEC-Position an (GoTo).
+
+        WICHTIG (Feldtest 2026-08-08/09, siehe BACKLOG.md Bug 4): jedes goto
+        außer dem ersten in einer Session schien von der Steuerung ignoriert
+        zu werden - bestätigt durch Diagnose-Logging am 2026-08-09: die
+        Positionsmeldungen blieben dabei nachweislich FRISCH (kein Reporting-
+        Ausfall), die Montierung bewegte sich trotz gesendeter Korrektur
+        einfach nicht. Ein manueller Test (Stop-Klick, dann - zeitlich
+        versetzt - Nudge-Klick) hat das zuverlässig behoben. Ein erster
+        automatischer Versuch (stop() direkt gefolgt von goto(), ohne Pause)
+        hat es dagegen schlimmer gemacht: die Montierung blieb komplett
+        stehen (Handcontroller auf STOP). Zweiter Versuch hier: stop() +
+        kurze Pause (_STOP_BEFORE_GOTO_PAUSE_S) vor dem goto, um die
+        zeitliche Lücke des erfolgreichen manuellen Tests nachzubilden -
+        Stand 2026-08-09 NOCH NICHT an echter Hardware verifiziert."""
         if not self.validate_coordinates(ra_hours, dec_deg):
             raise ValueError(f"RA/DEC außerhalb des gültigen Bereichs: {ra_hours}h, {dec_deg}°")
+        self.stop()
+        time.sleep(self._STOP_BEFORE_GOTO_PAUSE_S)
         self._write_float_command("goto", ra_hours, dec_deg)
 
     def stop(self) -> None:
