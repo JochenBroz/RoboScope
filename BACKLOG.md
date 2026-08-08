@@ -322,6 +322,29 @@
       (`goto_center()`), Serienaufnahme (`_SeriesRunner._run()`). Best-effort
       wie zuvor - Timeout führt weiterhin nur zu einer Log-Warnung, kein
       Abbruch.
+- [x] Nachfix zum Shoot-and-forget-Bug (2026-08-09, Symptom war nach dem
+      ersten Fix bei Feinzentrieren/Serienaufnahme weiter beobachtbar): der
+      reine Ziel-Nähe-Check hat einen blinden Fleck bei KLEINEN
+      Korrekturbewegungen - deren Ziel-Toleranz (0.5°, siehe oben) ist
+      großzügiger als die eigentliche Korrektur selbst (Feinzentrieren/
+      Serienaufnahme justieren oft nur wenige Bogenminuten nach), die ALTE
+      Position liegt also schon vor jeder Bewegung "in Zielnähe". Fix:
+      `_wait_for_settle()` bekommt zusätzlich optional die Position
+      UNMITTELBAR VOR der Bewegung (`start_ra_hours`/`start_dec_deg`) und
+      verlangt jetzt zusätzlich, dass sich die gemeldete Position tatsächlich
+      um mehr als ein kleines Rausch-Maß (Default 45", `motion_detect_
+      arcsec`) von dieser Startposition entfernt hat, BEVOR Stabilität
+      überhaupt gezählt wird - skalenunabhängig, schließt eine unveränderte
+      "Dead-Time"-Meldung unabhängig von der Bewegungsgröße aus (derselbe
+      Trick, den der Referenz-Treiber github.com/kneo/indi-bresserexos2 zur
+      Slewing/Tracking-Unterscheidung nutzt: Geschwindigkeits-/Änderungs-
+      schwelle statt Zieldistanz). Zusätzlich wartet `POST /api/goto/target`
+      jetzt selbst (serverseitig, best-effort) auf das Einschwingen, bevor
+      die Antwort zurückkommt - vorher lief das GoTo komplett fire-and-forget
+      durch, und ein direkt anschließendes Feinzentrieren konnte seine erste
+      Aufnahme (die, anders als alle Folge-Iterationen, gar keinen Wartepunkt
+      hatte) mitten in der Bewegung starten. Betrifft dieselben vier
+      Aufrufer wie oben plus neu `goto_target()`.
 - [ ] Mechanische Ursache des im Feldtest beobachteten Restfehlers klären
       (Balance-Check in RA/DEC, ggf. Backlash-Kompensation der Handbox
       justieren) - Feinzentrieren behebt nur das Symptom pro GoTo, nicht

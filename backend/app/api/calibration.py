@@ -289,6 +289,8 @@ def auto_run(
             results.append(entry)
             continue
 
+        start_ra, start_dec = mount.get_position()
+
         try:
             mount.slew_to(scope_ra, scope_dec)
         except Exception as exc:
@@ -298,7 +300,8 @@ def auto_run(
             continue
 
         _wait_for_settle(
-            mount, target_ra_hours=scope_ra, target_dec_deg=scope_dec, timeout_s=cfg.auto_calibration.settle_timeout_s
+            mount, start_ra_hours=start_ra, start_dec_deg=start_dec,
+            target_ra_hours=scope_ra, target_dec_deg=scope_dec, timeout_s=cfg.auto_calibration.settle_timeout_s,
         )
 
         try:

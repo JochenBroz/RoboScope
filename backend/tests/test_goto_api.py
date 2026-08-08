@@ -98,6 +98,34 @@ def test_goto_target_with_direct_coordinates(client, fake_mount, calibrated):
     assert fake_mount._dec == pytest.approx(30.0, abs=1e-6)
 
 
+def test_goto_target_waits_for_settle_before_returning(client, fake_mount, calibrated, monkeypatch):
+    # Regressionstest für den am 2026-08-09 gefundenen Bug: POST /target
+    # wartete bisher gar nicht auf das Einschwingen, bevor es antwortete -
+    # ein direkt anschließendes Feinzentrieren konnte dadurch mitten in der
+    # Bewegung starten. Prüft NICHT die Wartelogik selbst (die ist bereits in
+    # den _wait_for_settle-Tests weiter unten abgedeckt), sondern nur, dass
+    # goto_target() sie tatsächlich mit den richtigen Start-/Zielkoordinaten
+    # aufruft - der autouse-Patch no_settle_wait (unten in dieser Datei) wird
+    # hier lokal durch einen aufzeichnenden Spy überschrieben.
+    import backend.app.api.goto as goto_module
+
+    calls = []
+    monkeypatch.setattr(goto_module, "_wait_for_settle", lambda mount, **kw: calls.append(kw))
+
+    resp = client.post("/api/goto/target", json={"ra_hours": 5.0, "dec_deg": 30.0})
+    assert resp.status_code == 200
+    body = resp.json()
+
+    assert len(calls) == 1
+    kwargs = calls[0]
+    assert kwargs["target_ra_hours"] == pytest.approx(body["scope_ra_hours"])
+    assert kwargs["target_dec_deg"] == pytest.approx(body["scope_dec_deg"])
+    # FakeExos2Mount steht vor dem GoTo auf ihrer Default-Position (0h/0°) -
+    # genau die muss als Startposition durchgereicht werden.
+    assert kwargs["start_ra_hours"] == pytest.approx(0.0)
+    assert kwargs["start_dec_deg"] == pytest.approx(0.0)
+
+
 def test_goto_target_by_name(client, fake_mount, calibrated, monkeypatch):
     import backend.app.api.goto as goto_module
 
@@ -416,5 +444,98 @@ def test_wait_for_settle_gives_up_after_timeout_if_never_near_target(monkeypatch
 
     goto_module._wait_for_settle(
         _FakeMountStableButFarFromTarget(), target_ra_hours=12.0, target_dec_deg=-20.0,
+        timeout_s=10.0, poll_interval_s=1.0,
+    )
+
+
+def test_wait_for_settle_requires_actual_movement_even_for_small_corrections(monkeypatch):
+    # Regressionstest für den am 2026-08-09 gefundenen zweiten Bug: bei
+    # KLEINEN Korrekturbewegungen (Feinzentrieren/Serienaufnahme, oft nur
+    # wenige Bogenminuten) liegt die ALTE Position schon vor jeder Bewegung
+    # innerhalb der großzügigen Ziel-Toleranz (0.5°) - der reine Ziel-Nähe-
+    # Check aus dem ersten Fix hält die Montierung dann fälschlich für "schon
+    # angekommen". Mit einer angegebenen Startposition darf das nicht mehr
+    # passieren: die ersten (unveränderten) Meldungen sind zwar schon nah am
+    # Ziel, aber es hat sich noch nichts bewegt - erst nachdem eine echte
+    # Bewegung weg von der Startposition beobachtet wurde, darf die Funktion
+    # zurückkehren.
+    import backend.app.api.goto as goto_module
+
+    monkeypatch.setattr(goto_module.time, "sleep", lambda s: None)
+
+    # Start bei 5.000h/30.000° - Ziel nur 2 Bogenminuten entfernt (5.0006h/
+    # 30.02°, real "nah" iSv target_tolerance_arcsec). Erste vier Meldungen
+    # zeigen unverändert die alte Startposition (Dead-Time), erst danach
+    # kommt die tatsächliche (kleine) Bewegung an.
+    # Nach der ersten (noch nicht als stabil zählenden) neuen Meldung
+    # braucht es zwei WEITERE gleiche Meldungen in Folge (stable_reads_
+    # required=2) - insgesamt drei Wiederholungen der neuen Position.
+    positions = iter([
+        (5.0, 30.0), (5.0, 30.0), (5.0, 30.0), (5.0, 30.0),
+        (5.0006, 30.02), (5.0006, 30.02), (5.0006, 30.02),
+    ])
+
+    class _FakeMount:
+        def get_position(self):
+            return next(positions)
+
+    # Würde der Iterator vorzeitig (schon bei den ersten, unveränderten
+    # Meldungen) als "eingeschwungen" akzeptiert, bräche next() auf dem
+    # erschöpften Iterator mit StopIteration ab - kein Fehler heißt: die
+    # Funktion hat tatsächlich bis zur echten Bewegung weitergewartet.
+    goto_module._wait_for_settle(
+        _FakeMount(), start_ra_hours=5.0, start_dec_deg=30.0,
+        target_ra_hours=5.0006, target_dec_deg=30.02,
+        timeout_s=10.0, poll_interval_s=0.0, stable_reads_required=2,
+    )
+
+
+def test_wait_for_settle_without_start_falls_back_to_target_only_check(monkeypatch):
+    # Rückwärtskompatibilität: ohne start_ra_hours/start_dec_deg (z. B. weil
+    # die Position vor der Bewegung nicht bekannt war) verhält sich die
+    # Funktion wie direkt nach dem ersten Fix (nur Ziel-Nähe + Stabilität,
+    # keine Bewegungserkennung) - eine von Anfang an zielnahe, stabile
+    # Meldung reicht dann sofort.
+    import backend.app.api.goto as goto_module
+
+    monkeypatch.setattr(goto_module.time, "sleep", lambda s: None)
+
+    positions = iter([(5.0, 30.0), (5.0, 30.0), (5.0, 30.0)])
+
+    class _FakeMount:
+        def get_position(self):
+            return next(positions)
+
+    goto_module._wait_for_settle(
+        _FakeMount(), target_ra_hours=5.0, target_dec_deg=30.0,
+        timeout_s=10.0, poll_interval_s=0.0, stable_reads_required=2,
+    )
+
+
+def test_wait_for_settle_gives_up_after_timeout_if_motion_never_detected(monkeypatch):
+    # Wie die anderen Timeout-Tests, aber mit Startposition: die Montierung
+    # meldet dauerhaft dieselbe (alte) Position - z. B. weil der Motor
+    # tatsächlich nicht losgefahren ist (Hardwarefehler). Darf nach Timeout
+    # trotzdem nicht hängen/crashen.
+    import backend.app.api.goto as goto_module
+
+    monkeypatch.setattr(goto_module.time, "sleep", lambda s: None)
+
+    call_count = 0
+
+    def _fake_monotonic():
+        nonlocal call_count
+        call_count += 1
+        return call_count * 5.0
+
+    monkeypatch.setattr(goto_module.time, "monotonic", _fake_monotonic)
+
+    class _FakeMountNeverMoves:
+        def get_position(self):
+            return (5.0, 30.0)  # bleibt für immer bei der Startposition
+
+    goto_module._wait_for_settle(
+        _FakeMountNeverMoves(), start_ra_hours=5.0, start_dec_deg=30.0,
+        target_ra_hours=6.0, target_dec_deg=40.0,
         timeout_s=10.0, poll_interval_s=1.0,
     )
