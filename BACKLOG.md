@@ -69,6 +69,47 @@
       Thread liest fortlaufend, parst 13-Byte-Frames per Header-Suche und
       cached Position/Standort nach Report-ID; get_position() liest nur noch
       diesen Cache. Noch nicht erneut mit echter Hardware verifiziert.
+- [x] Recherche (2026-08-08, Anlass: Sync-Button im Web-Interface schien
+      wirkungslos): der native Sync-Befehl der EXOS-II-Handbox-Firmware
+      (Kommando 0x24, gleiches Format wie GoTo - wird von `Exos2Mount.sync()`
+      korrekt so gesendet) funktioniert auf echter Hardware offenbar generell
+      nicht zuverlässig, unabhängig von unserer Implementierung. Quelle: der
+      Referenz-Treiber github.com/kneo/indi-bresserexos2 baut in
+      `SerialCommand.cpp` zwar eine korrekte Sync-Nachricht, der Aufruf, der
+      sie an die Montierung sendet, ist in `ExosIIMountControl.hpp::Sync()`
+      **auskommentiert** - der Treiber-Autor hat den echten Hardware-Sync
+      also ausprobiert und wieder verworfen. Stattdessen rechnet der Treiber
+      Sync rein intern in Software: Differenz zwischen zuletzt per GoTo
+      kommandierter und vom Nutzer angegebener "wahrer" Position wird als
+      Offset gespeichert und bei künftigen GoTos/Positionsmeldungen verrechnet
+      - die Montierung selbst bekommt davon nichts mit. Passend dazu die
+      Projekt-FAQ (Documentation/FAQ.md): "The sync function only works when:
+      Tracking an object, When the hand box direction keys were used to
+      adjust pointing of the telescope. If you use the direction keys in a
+      planetary software issuing the sync command will do nothing." Im
+      Quellcode (`OnPointingCoordinatesReceived`, State `Tracking`) zeigt
+      sich auch warum: die interne Sync-Basis wird nur bei einer KLEINEN
+      Positionsänderung während des Trackings aktualisiert (Fingerabdruck
+      einer manuellen Handbox-Pfeiltasten-Korrektur) - ein per Software
+      gesendeter Sync-Befehl trifft dieses schmale Fenster typischerweise
+      nicht.
+      Konsequenz für RoboScope: der "Sync (Position setzen)"-Button in der
+      Montierungssteuerung ist auf echter Hardware wahrscheinlich meist
+      wirkungslos - kein Bug in `Exos2Mount.sync()` (sendet bytegenau das
+      richtige Kommando), sondern eine Firmware-Eigenheit, die auch der
+      deutlich ausgereiftere Referenz-Treiber nicht in den Griff bekommen
+      hat. Betrifft NICHT die eigentliche RoboScope-Kalibrierung
+      (`model.json`/`real_to_scope()`) oder Feinzentrieren/Serienaufnahme
+      (`move_relative()`/`slew_to()`) - die verwenden `sync()` nirgends und
+      lösen dieselbe Aufgabe (Korrektur zwischen Teleskop- und realen
+      Koordinaten) bereits vollständig in Software, im Prinzip wie der
+      Referenz-Treiber-Trick, nur robuster über mehrere Plate-Solve-Punkte
+      statt eines einzelnen unsicheren Sync-Aufrufs. Noch nicht behoben/
+      umgesetzt - reine Klärung der Ursache bisher, siehe Chat vom
+      2026-08-08. Mögliche künftige Optionen: Button entfernen/als
+      "unzuverlässig" kennzeichnen, oder einen echten Software-Sync (Offset
+      wie beim Referenz-Treiber, aber in RoboScope statt in der Firmware)
+      nachbauen.
 
 ## Phase 3 – Plate-Solving
 - [x] ASTAP lokal einbinden (`backend/app/platesolve/astap.py`, ruft
