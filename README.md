@@ -35,6 +35,8 @@ damit unterschiedliche Setups einfach umgeschaltet werden können.
 
 Mehr dazu in [ARCHITECTURE.md](ARCHITECTURE.md).
 
+Installation auf dem Raspberry Pi: [docs/installation_raspberry_pi.md](docs/installation_raspberry_pi.md).
+
 ## Projektstruktur
 
 ```
