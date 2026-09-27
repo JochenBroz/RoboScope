@@ -1,0 +1,20 @@
+# systemd-Unit für RoboScope auf dem Raspberry Pi.
+# Wird von scripts/setup_pi.sh installiert (__USER__/__ROOT__ werden dort ersetzt).
+[Unit]
+Description=RoboScope Backend (FastAPI + Web-Frontend)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=__USER__
+WorkingDirectory=__ROOT__
+# 64-bit-ARM-Version der ZWO-Lib (die im Repo mitgelieferte .so ist 32-bit ARM)
+Environment=ASI_SDK_LIB_PATH=/usr/local/lib/libASICamera2.so
+# Optional festen Port setzen statt Auto-Erkennung, z. B. über udev-Symlink:
+# Environment=MOUNT_SERIAL_PORT=/dev/exos2
+ExecStart=__ROOT__/.venv/bin/uvicorn backend.app.main:app --host 0.0.0.0 --port 8000
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
