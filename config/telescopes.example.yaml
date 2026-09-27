@@ -29,6 +29,19 @@ profiles:
       resolution: [3096, 2080]
       cooled: false
 
+  ts70ed_asi224mc:
+    label: "TS-Optics 70/420 ED + ASI224MC (Test-/Setup-Kamera)"
+    telescope:
+      aperture_mm: 70
+      focal_length_mm: 420
+      f_ratio: 6.0
+    camera:
+      driver: zwo_asi
+      model: ASI224MC
+      pixel_size_um: 3.75
+      resolution: [1304, 976]
+      cooled: false
+
   # weitere Kamera/Teleskop-Kombinationen hier ergänzen:
   # ts70ed_alt_cam:
   #   label: "TS-Optics 70/420 ED + <andere Kamera>"
