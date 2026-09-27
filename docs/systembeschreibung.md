@@ -125,7 +125,7 @@ Pi). Dafür Stromaufnahme im Betrieb messen.
 | IF-04 | Raspberry Pi | EXOS II | USB → seriell | Bresser-Protokoll, 9600 Bd | in Betrieb |
 | IF-05 | 230 V | Pi-Netzteil | Netzkabel | – | in Betrieb |
 | IF-06 | 230 V | Montierungs-Netzteil | Netzkabel | – | in Betrieb |
-| IF-07 | Backend | ASTAP | Prozessaufruf | `astap_cli` auf FITS-Datei | in Einrichtung |
+| IF-07 | Backend | ASTAP | Prozessaufruf | `astap_cli` auf FITS-Datei | in Betrieb |
 | IF-08 | Backend | Zeitquelle | Systemuhr | chrony (NTP), RTC | in Betrieb |
 
 ### 5.2 IF-01: Browser ↔ Backend
@@ -177,6 +177,9 @@ Pi). Dafür Stromaufnahme im Betrieb messen.
 - Programm und Sterndatenbank D50 in `/opt/astap`
 - Ergebnis aus dem WCS-Header (`PLTSOLVD`, `CRVAL1/2`, `CROTA2`, `CDELT1/2`)
 - Ganzer-Himmel-Blindsolve: Suchradius 200°, Timeout 400 s
+- Gemessen auf dem Pi 5 (27.09.2026, Aufnahme im Feld von M57): Blind-Solve
+  ohne Positionshinweis in 24 s, Abstand zur Startposition 79°, Pixelskala
+  1,175″/px
 
 ### 5.7 IF-08: Zeit und Standort
 

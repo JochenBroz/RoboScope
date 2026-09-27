@@ -154,6 +154,17 @@ sudo install -m 755 astap_cli_tmp/astap_cli /opt/astap/astap_cli
 `backend/app/platesolve/astap.py` übergibt keinen Datenbankpfad, ASTAP sucht
 die Sterndaten dann im eigenen Programmverzeichnis.
 
+Test direkt auf der Kommandozeile (auf einer Kopie, `-update` schreibt
+den WCS-Header in die Datei):
+
+```bash
+cp <aufnahme>.fits /tmp/t.fits
+time /opt/astap/astap_cli -f /tmp/t.fits -fov 0.68 -r 200 -update
+```
+
+Referenz: Auf dem Pi 5 dauert ein Ganzer-Himmel-Blindsolve mit D50 etwa
+25 s.
+
 Anschließend in `config/telescopes.yaml`:
 
 ```yaml
