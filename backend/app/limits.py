@@ -202,11 +202,11 @@ class Limits:
                 f"Ziel steht {alt:.1f}° hoch in Azimut {az:.0f}°, am Platz „{self.places()[self.place]}“ ist der Himmel dort erst ab {need:.1f}° frei"
             )
 
-    def check(self, ra_hours: float, dec_deg: float) -> None:
+    def check(self, ra_hours: float, dec_deg: float, when: datetime | None = None) -> None:
         """LimitError, wenn die Fahrt nicht erlaubt ist. Lässt sich das nicht
         feststellen, ist sie es auch nicht."""
         try:
-            when = self.now()
+            when = when or self.now()
             if not (math.isfinite(ra_hours) and math.isfinite(dec_deg)):
                 raise LimitError("Koordinaten ungültig")
             if self.sun_altitude(when) > _SUN_UP_ALT_DEG:
@@ -216,19 +216,20 @@ class Limits:
                 if self.daytime_released_until() is None:
                     raise LimitError("Die Sonne steht über dem Horizont. Fahren nur mit Deckel auf dem Teleskop und freigegebenem Tagbetrieb")
             self._check_place(ra_hours, dec_deg, when)
-        except LimitError as exc:
-            logger.warning("Fahrt auf RA %.4fh/DEC %.3f° abgelehnt: %s", ra_hours, dec_deg, exc)
+        except LimitError:
             raise
         except Exception as exc:
             logger.exception("Grenzen nicht prüfbar")
             raise LimitError(f"Grenzen nicht prüfbar, Fahrt gesperrt: {exc}") from exc
 
-    def free_minutes(self, ra_hours: float, dec_deg: float, max_hours: float = 12.0, step_min: float = 2.0) -> float | None:
-        """Wie lange das Ziel ab jetzt über dem Horizont des Platzes bleibt.
+    def free_minutes(
+        self, ra_hours: float, dec_deg: float, start: datetime | None = None, max_hours: float = 12.0, step_min: float = 2.0
+    ) -> float | None:
+        """Wie lange das Ziel ab `start` (sonst jetzt) über dem Horizont des Platzes bleibt.
         None ohne eingerichtete Plätze."""
         if not self.config.places:
             return None
-        start, t = self.now(), 0.0
+        start, t = start or self.now(), 0.0
         while t <= max_hours * 60.0:
             when = start + timedelta(minutes=t)
             alt, az = altaz(ra_hours, dec_deg, when, self.site)
@@ -257,4 +258,8 @@ def check_slew(ra_hours: float, dec_deg: float) -> None:
         limits = get_limits()
     except Exception as exc:
         raise LimitError(f"Grenzen nicht prüfbar, Fahrt gesperrt: {exc}") from exc
-    limits.check(ra_hours, dec_deg)
+    try:
+        limits.check(ra_hours, dec_deg)
+    except LimitError as exc:
+        logger.warning("Fahrt auf RA %.4fh/DEC %.3f° abgelehnt: %s", ra_hours, dec_deg, exc)
+        raise

@@ -210,6 +210,11 @@
       bevor es antwortet. Stand 2026-08-09, noch nicht an echter Hardware
       verifiziert (zusammen mit dem Bug-4/5-Fix oben, in derselben Nacht).
 
+- [x] Skill für Claude Code (2026-12-27, `.claude/skills/roboscope/`): Ziele
+      vorschlagen, prüfen, anfahren, zentrieren, aufnehmen. Bedient RoboScope
+      nur über die HTTP-Schnittstelle, die Grenzen gelten also auch dort.
+      `POST /api/limits/check` nimmt dafür einen Zeitpunkt (`at`) und nennt
+      die Zeit bis zum Meridian. Noch nicht am Himmel erprobt.
 - [x] Grenzen für Fahrbefehle (2026-12-27, `backend/app/limits.py`): Horizont
       des gewählten Platzes, Abstand zur Sonne, Fahren bei Tageslicht nur mit
       Freigabe („Deckel drauf“, 1 h). Geprüft im Treiber vor jeder Fahrt; Stop

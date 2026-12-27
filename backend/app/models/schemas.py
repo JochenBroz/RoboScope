@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, model_validator
+from pydantic import AwareDatetime, BaseModel, model_validator
 
 
 class CameraStatus(BaseModel):
@@ -193,6 +193,10 @@ class LimitsStatus(BaseModel):
     daytime_released_until: str | None = None
 
 
+class TargetCheckRequest(GotoTargetRequest):
+    at: AwareDatetime | None = None  # Prüfung für diesen Zeitpunkt statt für jetzt
+
+
 class TargetCheck(BaseModel):
     """Prüfung eines Ziels gegen die Grenzen, ohne Bewegung"""
 
@@ -204,4 +208,5 @@ class TargetCheck(BaseModel):
     allowed: bool
     reason: str = ""
     required_altitude_deg: float | None = None
+    meridian_minutes: float | None = None  # bis zum Meridian; None, wenn das Ziel schon westlich steht
     free_minutes: float | None = None  # bis das Ziel hinter dem Horizont des Platzes verschwindet

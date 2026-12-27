@@ -212,9 +212,17 @@ def test_limits_api(guarded, monkeypatch):
     ra, dec = radec(40, 270, NIGHT)
     r = client.post("/api/limits/check", json={"ra_hours": ra, "dec_deg": dec}).json()
     assert r["allowed"] is True and r["altitude_deg"] == pytest.approx(40, abs=0.6) and r["free_minutes"] > 100
+    assert r["meridian_minutes"] is None  # steht im Westen
     ra, dec = radec(30, 90, NIGHT)
     r = client.post("/api/limits/check", json={"ra_hours": ra, "dec_deg": dec}).json()
     assert r["allowed"] is False and "Garten" in r["reason"] and box.count(0x23) == 0
+    # dasselbe Ziel sieben Stunden später: im Westen
+    later = {"ra_hours": ra, "dec_deg": dec, "at": (NIGHT + timedelta(hours=7)).isoformat()}
+    r = client.post("/api/limits/check", json=later).json()
+    assert r["allowed"] is True and 180 < r["azimuth_deg"] < 300
+    east = client.post("/api/limits/check", json={"ra_hours": (sidereal_hours(NIGHT, SITE.longitude_deg) + 2) % 24, "dec_deg": 40}).json()
+    assert east["meridian_minutes"] == pytest.approx(120, abs=3)
+    assert client.post("/api/limits/check", json={**later, "at": "2026-12-27T21:00:00"}).status_code == 422
     assert client.post("/api/limits/place", json={"place": "dach"}).status_code == 422
     assert client.post("/api/limits/place", json={"place": "frei"}).json()["place"] == "frei"
     assert client.post("/api/limits/daytime", json={"cap_is_on": True}).json()["daytime_released_until"]
