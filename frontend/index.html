@@ -86,6 +86,14 @@
     width: 100px;
     font-family: inherit;
   }
+  select {
+    background: #000;
+    border: 1px solid var(--red-faint);
+    color: var(--red);
+    padding: 5px 8px;
+    border-radius: 3px;
+    font-family: inherit;
+  }
   input[type="number"]:focus { outline: none; border-color: var(--red); }
 
   button {
@@ -191,6 +199,14 @@
       <button id="btn-mount-stop" onclick="mountStop()" disabled>Stop</button>
       <button id="btn-mount-park" onclick="mountPark()" disabled>Parken</button>
     </div>
+    <div class="row" id="place-row" style="display:none">
+      <label for="in-place">Platz</label>
+      <select id="in-place" onchange="selectPlace()"></select>
+    </div>
+    <div class="row">
+      <span id="sun-status" class="muted"></span>
+      <button id="btn-daytime" onclick="toggleDaytime()" style="display:none"></button>
+    </div>
     <div class="row">
       <label for="in-nudge-step">Schrittweite (&deg;)</label>
       <input type="number" id="in-nudge-step" value="0.5" min="0.01" step="0.1" style="width:70px" />
@@ -278,6 +294,7 @@
     <h2>RoboScope-GoTo</h2>
     <div class="row">
       <input id="goto-name" type="text" placeholder="Zielobjekt (z. B. Deneb, M31)" />
+      <button id="btn-check" onclick="checkTarget()">Prüfen</button>
       <button id="btn-goto" class="primary" onclick="runGoto()">Ziel anfahren</button>
       <button id="btn-center" onclick="runCenter()">Feinzentrieren</button>
     </div>
@@ -300,6 +317,7 @@ const API = "/api/camera";
 const MOUNT_API = "/api/mount";
 const CALIB_API = "/api/calibration";
 const GOTO_API = "/api/goto";
+const LIMITS_API = "/api/limits";
 
 function log(msg, isError) {
   const el = document.getElementById("log");
@@ -839,6 +857,80 @@ async function nudge(dra_deg, ddec_deg) {
   }
 }
 
+let daytimeReleased = false;
+
+function showLimits(l) {
+  const ids = Object.keys(l.places);
+  document.getElementById("place-row").style.display = ids.length ? "" : "none";
+  const sel = document.getElementById("in-place");
+  if (document.activeElement !== sel) {
+    const options = ids.map((id) => new Option(l.places[id], id, false, id === l.place));
+    if (!l.place) options.unshift(new Option("- bitte wählen -", "", true, true));
+    sel.replaceChildren(...options);
+  }
+  daytimeReleased = l.daytime_released_until !== null;
+  document.getElementById("sun-status").textContent = !l.sun_up ? "" :
+    "Sonne " + l.sun_altitude_deg.toFixed(0) + "° hoch: " + (daytimeReleased ?
+      "Fahren mit Deckel frei bis " + new Date(l.daytime_released_until).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) :
+      "Fahren gesperrt");
+  const btn = document.getElementById("btn-daytime");
+  btn.style.display = l.sun_up || daytimeReleased ? "" : "none";
+  btn.textContent = daytimeReleased ? "Wieder sperren" : "Tagbetrieb freigeben";
+}
+
+async function refreshLimits() {
+  try {
+    showLimits(await apiCall(LIMITS_API, ""));
+  } catch (e) {
+    log("Grenzen nicht lesbar: " + e.message, true);
+  }
+}
+
+async function selectPlace() {
+  const sel = document.getElementById("in-place");
+  const place = sel.value;
+  sel.blur();
+  if (!place) return;
+  try {
+    showLimits(await apiCall(LIMITS_API, "/place", jsonPost({ place })));
+    log("Platz gewählt.");
+  } catch (e) {
+    log("Platz: " + e.message, true);
+    refreshLimits();
+  }
+}
+
+async function toggleDaytime() {
+  if (!daytimeReleased && !confirm("Ist der Deckel auf dem Teleskop? Ohne Deckel kann die Sonne Kamera und Optik zerstören.")) return;
+  try {
+    showLimits(await apiCall(LIMITS_API, "/daytime", jsonPost({ cap_is_on: !daytimeReleased })));
+  } catch (e) {
+    log("Tagbetrieb: " + e.message, true);
+  }
+}
+
+async function checkTarget() {
+  const name = document.getElementById("goto-name").value.trim();
+  if (!name) {
+    log("Bitte Zielobjekt eingeben.", true);
+    return;
+  }
+  try {
+    const r = await apiCall(LIMITS_API, "/check", jsonPost({ name }));
+    let text = name + ": " + r.altitude_deg.toFixed(1) + "° hoch, Azimut " + r.azimuth_deg.toFixed(0) + "°. ";
+    text += r.allowed ? "Darf angefahren werden." : "Gesperrt: " + r.reason + ".";
+    if (r.allowed && r.free_minutes !== null) {
+      text += r.free_minutes >= 720 ? " Mindestens 12 h frei." :
+        " Frei noch " + Math.floor(r.free_minutes / 60) + " h " + Math.round(r.free_minutes % 60) + " min.";
+    }
+    document.getElementById("goto-result").textContent = text;
+  } catch (e) {
+    log("Prüfen fehlgeschlagen: " + e.message, true);
+  }
+}
+
+refreshLimits();
+setInterval(refreshLimits, 15000);
 refreshStatus();
 loadCaptures();
 refreshMountStatus();

@@ -75,3 +75,16 @@ platesolve:
   # überschreiben.
   # Suchradius in Grad für die Blind-Solve-Suche (siehe astap.py)
   search_radius_deg: 60.0
+
+# Grenzen für Fahrbefehle (siehe backend/app/limits.py). Ohne "places" gelten
+# nur die Regeln zur Sonne; mit Plätzen muss in der Oberfläche einer gewählt sein.
+limits:
+  sun_separation_deg: 20
+  min_altitude_deg: 10
+  horizon_margin_deg: 3
+  # Horizontlinie: Textdatei "Azimut Höhe" in Grad (Nord 0, Ost 90), dasselbe
+  # Format wie bei Stellarium. config/horizons/ wird nicht versioniert.
+  # places:
+  #   garten:
+  #     label: "Garten"
+  #     horizon: horizons/garten.txt

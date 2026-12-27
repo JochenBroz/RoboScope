@@ -210,6 +210,15 @@
       bevor es antwortet. Stand 2026-08-09, noch nicht an echter Hardware
       verifiziert (zusammen mit dem Bug-4/5-Fix oben, in derselben Nacht).
 
+- [x] Grenzen für Fahrbefehle (2026-12-27, `backend/app/limits.py`): Horizont
+      des gewählten Platzes, Abstand zur Sonne, Fahren bei Tageslicht nur mit
+      Freigabe („Deckel drauf“, 1 h). Geprüft im Treiber vor jeder Fahrt; Stop
+      und Parken immer erlaubt. `POST /api/limits/check` prüft ein Ziel ohne
+      Bewegung und nennt, wie lange es noch frei steht. Die Nachführung hält
+      nicht von selbst an, wenn ein Ziel hinter den Horizont wandert.
+- [x] Stop (2026-12-27): beendet auch wartende GoTo und das Feinzentrieren,
+      vorher konnte RoboScope danach noch einmal losfahren. Mit K4b wird
+      geprüft, ob die Handbox wirklich angehalten hat.
 - [x] Handbox-Firmware K4b unterstützt (2026-12-27, private, gepatchte
       Firmware, nur Zweig `handbox-k4b`): wird beim Verbinden an der Statusabfrage
       0x27 (Version 2) erkannt. Dann bestimmt die Handbox die Aufstellung aus

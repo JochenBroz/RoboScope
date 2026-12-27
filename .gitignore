@@ -13,6 +13,8 @@ data/calibration/*
 
 # lokale, nicht zu versionierende Konfiguration (enthält Standortdaten)
 config/telescopes.yaml
+config/horizons/
+data/limits.json
 
 # Editor / OS
 .DS_Store

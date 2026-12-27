@@ -97,6 +97,7 @@ from backend.app.calibration.roboscope import CalibrationModel
 from backend.app.config import get_config
 from backend.app.drivers.camera_asi import AsiCamera
 from backend.app.drivers.mount_exos2 import Exos2Mount, HandboxError
+from backend.app.limits import LimitError
 from backend.app.models.schemas import (
     CenteringStepInfo,
     GotoCenterRequest,
@@ -270,6 +271,8 @@ def _wait_for_settle(
     )
 
 
+_STOPPED = "Abgebrochen: Stop oder Parken während des Feinzentrierens."
+
 # Nach dem Ende des GoTo kurz warten, bis das Rohr ausgeschwungen ist.
 _HANDBOX_SETTLE_S = 2.0
 
@@ -293,6 +296,7 @@ def _handbox_center(
 ) -> GotoCenterResult:
     """Feinzentrieren mit Handbox-Firmware K4b: Bild, Lösung, Sync, GoTo."""
     steps: list[CenteringStepInfo] = []
+    stops = mount.stop_count
 
     def result(converged: bool, message: str) -> GotoCenterResult:
         logger.info("Feinzentrieren (Handbox): %s", message)
@@ -334,6 +338,8 @@ def _handbox_center(
             # bewegt nichts; meldet das nächste Bild denselben Ort, beginnt die
             # Handbox mit ihm neu (z. B. nach verrutschter Achse).
             continue
+        if mount.stop_count != stops:
+            return result(False, _STOPPED)
         step.applied_dra_deg = _wrapped_ra_delta_hours(ra_hours, solved.ra_hours) * 15.0
         step.applied_ddec_deg = dec_deg - solved.dec_deg
         try:
@@ -377,6 +383,8 @@ def goto_target(body: GotoTargetRequest, mount: Exos2Mount = Depends(get_mount))
 
     try:
         mount.slew_to(scope_ra, scope_dec)
+    except LimitError as exc:
+        raise HTTPException(status_code=422, detail=f"GoTo abgelehnt: {exc}") from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"GoTo fehlgeschlagen: {exc}") from exc
 
@@ -428,6 +436,7 @@ def goto_center(
     location = location_from_config(get_config().site)
 
     steps: list[CenteringStepInfo] = []
+    stops = getattr(mount, "stop_count", 0)
     for iteration in range(1, body.max_iterations + 1):
         capture_id = _do_capture(cam, mount)
         solve_result = _do_solve(capture_id)
@@ -480,9 +489,15 @@ def goto_center(
             )
         )
 
-        ra_old, dec_old, ra_new, dec_new = mount.move_relative(dra_deg, ddec_deg)
+        message = _STOPPED if getattr(mount, "stop_count", 0) != stops else ""
+        ra_old = dec_old = ra_new = dec_new = None
+        if not message:
+            try:
+                ra_old, dec_old, ra_new, dec_new = mount.move_relative(dra_deg, ddec_deg)
+            except LimitError as exc:
+                message = f"Korrektur bei Iteration {iteration} abgelehnt: {exc}"
         if ra_new is None:
-            message = f"Korrekturbewegung bei Iteration {iteration} fehlgeschlagen (ungültige Zielposition oder Montierungsposition unbekannt)."
+            message = message or f"Korrekturbewegung bei Iteration {iteration} fehlgeschlagen (ungültige Zielposition oder Montierungsposition unbekannt)."
             logger.warning(message)
             return GotoCenterResult(
                 target_name=body.name, real_ra_hours=ra_hours, real_dec_deg=dec_deg,

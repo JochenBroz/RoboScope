@@ -10,7 +10,7 @@ import logging
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
 
@@ -74,12 +74,27 @@ class PlatesolveConfig(BaseModel):
     timeout_s: float = 400.0
 
 
+class PlaceConfig(BaseModel):
+    label: str
+    horizon: str  # Horizontlinie, Pfad unterhalb von config/
+
+
+class LimitsConfig(BaseModel):
+    """Grenzen für Fahrbefehle, siehe backend/app/limits.py"""
+
+    sun_separation_deg: float = Field(20.0, ge=5.0, le=90.0)
+    min_altitude_deg: float = Field(10.0, ge=0.0, le=80.0)
+    horizon_margin_deg: float = Field(3.0, ge=0.0, le=20.0)
+    places: dict[str, PlaceConfig] = {}
+
+
 class AppConfig(BaseModel):
     site: SiteConfig = SiteConfig()
     mount: MountConfig = MountConfig()
     active_profile: str
     profiles: dict[str, Profile]
     platesolve: PlatesolveConfig = PlatesolveConfig()
+    limits: LimitsConfig = LimitsConfig()
 
     @property
     def active(self) -> Profile:

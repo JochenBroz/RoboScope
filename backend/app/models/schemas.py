@@ -174,3 +174,34 @@ class GotoCenterResult(BaseModel):
     final_residual_arcsec: float | None = None
     steps: list[CenteringStepInfo] = []
     message: str = ""
+
+
+class PlaceRequest(BaseModel):
+    place: str
+
+
+class DaytimeRequest(BaseModel):
+    cap_is_on: bool
+
+
+class LimitsStatus(BaseModel):
+    places: dict[str, str]  # Kennung -> Bezeichnung; leer: keine Plätze eingerichtet
+    place: str | None = None
+    sun_altitude_deg: float
+    sun_up: bool
+    sun_separation_deg: float
+    daytime_released_until: str | None = None
+
+
+class TargetCheck(BaseModel):
+    """Prüfung eines Ziels gegen die Grenzen, ohne Bewegung"""
+
+    target_name: str | None = None
+    ra_hours: float  # J2000
+    dec_deg: float
+    altitude_deg: float
+    azimuth_deg: float
+    allowed: bool
+    reason: str = ""
+    required_altitude_deg: float | None = None
+    free_minutes: float | None = None  # bis das Ziel hinter dem Horizont des Platzes verschwindet

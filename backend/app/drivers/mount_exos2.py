@@ -51,6 +51,7 @@ import os
 import struct
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -172,7 +173,16 @@ class Exos2Mount:
         baudrate: int = 9600,
         timeout: float = 0.5,
         boot_delay: float = 2.0,
+        limit_check: Callable[[float, float], None] | None = None,
     ):
+        # Wird vor JEDER Fahrt aufgerufen und lehnt sie mit einer Ausnahme ab
+        # (siehe backend/app/limits.py).
+        self._limit_check = limit_check
+        # Zählt Stop und Parken: Laufende Abläufe erkennen daran, dass sie nicht
+        # weiterfahren dürfen. `_slew_id` zählt zusätzlich jede neue Fahrt.
+        self.stop_count = 0
+        self._slew_id = 0
+        self._motion_lock = threading.Lock()
         self._port = port
         self._baudrate = baudrate
         self._timeout = timeout
@@ -389,7 +399,7 @@ class Exos2Mount:
                 return None, None
             return self._last_ra, self._last_dec
 
-    def slew_to(self, ra_hours: float, dec_deg: float) -> None:
+    def slew_to(self, ra_hours: float, dec_deg: float, expected_slew_id: int | None = None) -> int:
         """Fährt die angegebene Teleskop-RA/DEC-Position an (GoTo).
 
         WICHTIG (Feldtest 2026-08-08/09, siehe BACKLOG.md Bug 4/5): über
@@ -407,7 +417,14 @@ class Exos2Mount:
         ohne stop()-Vorspann, wie ursprünglich."""
         if not self.validate_coordinates(ra_hours, dec_deg):
             raise ValueError(f"RA/DEC außerhalb des gültigen Bereichs: {ra_hours}h, {dec_deg}°")
-        self._write_float_command("goto", ra_hours, dec_deg)
+        if self._limit_check is not None:
+            self._limit_check(ra_hours, dec_deg)
+        with self._motion_lock:
+            if expected_slew_id is not None and expected_slew_id != self._slew_id:
+                raise HandboxError("Fahrt abgebrochen (Stop, Parken oder neues Ziel)")
+            self._slew_id += 1
+            self._write_float_command("goto", ra_hours, dec_deg)
+            return self._slew_id
 
     # -- Handbox-Firmware K4b: Status, GoTo mit Ende, geprüfter Sync ------------
     def query_status(self, attempts: int = 3) -> HandboxStatus | None:
@@ -432,13 +449,16 @@ class Exos2Mount:
     ) -> None:
         """GoTo (Himmelskoordinaten, Datum von heute) und warten, bis die
         Handbox „führt nach“ meldet. HandboxError bei Abbruch, Horizont,
-        fehlender Antwort oder Zeitüberschreitung."""
-        self.slew_to(ra_hours, dec_deg)
+        fehlender Antwort, Zeitüberschreitung oder wenn inzwischen Stop,
+        Parken oder ein anderes Ziel kam (dann wird nichts mehr gesendet)."""
+        slew_id = self.slew_to(ra_hours, dec_deg)
         deadline = time.monotonic() + timeout_s
         started, resent, arrived = False, False, 0
         while time.monotonic() < deadline:
             time.sleep(poll_interval_s)
             state = self._require_status().state
+            if slew_id != self._slew_id:
+                raise HandboxError("Fahrt abgebrochen (Stop, Parken oder neues Ziel)")
             if state == HandboxStatus.GOTO:
                 started, arrived = True, 0
                 continue
@@ -456,7 +476,7 @@ class Exos2Mount:
                     continue  # Positionsmeldung (etwa 1x/s) hinkt noch hinterher
             if not started and not resent:
                 logger.warning("GoTo kam bei der Handbox nicht an (Zustand: %s), sende erneut.", _STATE_TEXT.get(state, state))
-                self.slew_to(ra_hours, dec_deg)
+                slew_id = self.slew_to(ra_hours, dec_deg, expected_slew_id=slew_id)
                 resent = True
                 continue
             raise HandboxError(f"GoTo nicht beendet, Handbox meldet: {_STATE_TEXT.get(state, state)}")
@@ -489,11 +509,30 @@ class Exos2Mount:
             logger.warning("Handbox hat den Sync auf %.4fh/%.3f° nicht übernommen.", ra_hours, dec_deg)
         return accepted
 
+    def _interrupt(self, cmd: str) -> None:
+        with self._motion_lock:
+            self.stop_count += 1
+            self._slew_id += 1
+            self._write_command(cmd)
+
     def stop(self) -> None:
-        self._write_command("stop")
+        """Hält an, immer erlaubt. Die Handbox verwirft einen Befehl, der kurz
+        nach einem anderen eintrifft (z. B. nach der Statusabfrage eines
+        laufenden GoTo) - mit Firmware K4b deshalb nachsehen und wiederholen."""
+        self._interrupt("stop")
+        if not self.handbox_sync:
+            return
+        for _ in range(5):
+            time.sleep(self._command_gap)
+            status = self.query_status(attempts=1)
+            if status is not None and status.state not in (HandboxStatus.GOTO, HandboxStatus.PARKING):
+                return
+            time.sleep(self._command_gap)
+            self._write_command("stop")
+        raise HandboxError("Handbox bestätigt den Stop nicht - bitte Taste 0 an der Handbox drücken")
 
     def park(self) -> None:
-        self._write_command("park")
+        self._interrupt("park")
 
     def sync(self, ra_hours: float, dec_deg: float) -> None:
         """Setzt die aktuelle Teleskopposition auf die angegebene RA/DEC.

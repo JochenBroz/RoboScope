@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from backend.app.config import get_config
 from backend.app.drivers.mount_exos2 import Exos2Mount
+from backend.app.limits import LimitError, check_slew
 from backend.app.models.schemas import MountGotoRequest, MountMoveRequest, MountStatus
 
 logger = logging.getLogger(__name__)
@@ -33,7 +34,7 @@ def get_mount() -> Exos2Mount:
     if _mount is None:
         configured_port = get_config().mount.port
         port = None if configured_port in (None, "auto") else configured_port
-        _mount = Exos2Mount(port=port)
+        _mount = Exos2Mount(port=port, limit_check=check_slew)
     return _mount
 
 
@@ -136,6 +137,8 @@ def move(body: MountMoveRequest, m: Exos2Mount = Depends(get_mount)):
     _require_connected(m)
     try:
         ra, _dec, ra_new, _dec_new = m.move_relative(body.dra_deg, body.ddec_deg)
+    except LimitError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Bewegung fehlgeschlagen: {exc}") from exc
     if ra is None:
