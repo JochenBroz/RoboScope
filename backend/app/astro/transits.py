@@ -7,6 +7,7 @@ BJD_TDB). Der Standort geht in keine Abfrage ein, gerechnet wird nur hier.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from dataclasses import dataclass, field
@@ -17,7 +18,7 @@ from astropy import units as u
 from astropy.coordinates import FK5, SkyCoord, get_body, get_body_barycentric
 from astropy.time import Time
 
-from backend.app.config import SiteConfig
+from backend.app.config import DATA_DIR, SiteConfig
 from backend.app.limits import Limits, altaz, separation_deg, sidereal_hours, sun_radec
 
 _AU_DAYS = 499.004784 / 86400.0  # Lichtlaufzeit für 1 AE
@@ -219,3 +220,31 @@ def find_events(
                 )
             )  # fmt: skip
     return sorted(out, key=lambda e: e.mid)
+
+
+def find_target(name: str, exoclock: dict | None) -> Target | None:
+    """Planet oder Übungsstern nach Namen, ohne Internet ("HAT-P-32 b", "rz cas")"""
+
+    def key(text: str) -> str:
+        return re.sub(r"[^a-z0-9]", "", text.lower())
+
+    for s in STARS:
+        if key(s.name) == key(name):
+            return s
+    for t in planets_from_exoclock(exoclock or {}, max_mag=99.0, min_depth_mmag=0.0):
+        if key(name) in (key(t.name), key(t.name[:-1])):
+            return t
+    return None
+
+
+def load_exoclock() -> dict | None:
+    """Zuletzt vom Transitplaner geladene Planetenliste"""
+    try:
+        return json.loads((DATA_DIR / "plan" / "exoclock.json").read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def nearest_mid(t: Target, when: datetime) -> datetime:
+    span = timedelta(days=t.period_d)
+    return min(mid_times(t, when - span, when + span), key=lambda m: abs(m - when))

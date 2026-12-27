@@ -14,6 +14,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from backend.app.api.guard import no_series
 from backend.app.config import get_config
 from backend.app.drivers.mount_exos2 import Exos2Mount, HandboxError
 from backend.app.limits import LimitError, check_slew
@@ -91,13 +92,13 @@ def connect(m: Exos2Mount = Depends(get_mount)):
     return _status(m)
 
 
-@router.post("/disconnect", response_model=MountStatus)
+@router.post("/disconnect", response_model=MountStatus, dependencies=[Depends(no_series)])
 def disconnect(m: Exos2Mount = Depends(get_mount)):
     m.disconnect()
     return _status(m)
 
 
-@router.post("/clock/set", response_model=MountStatus)
+@router.post("/clock/set", response_model=MountStatus, dependencies=[Depends(no_series)])
 def set_clock(m: Exos2Mount = Depends(get_mount)):
     """Datum, Uhrzeit und Standort an die Handbox senden (Firmware K4b, nur in Grundstellung)"""
     _require_connected(m)
@@ -123,7 +124,7 @@ def confirm_clock(m: Exos2Mount = Depends(get_mount)):
     return _status(m)
 
 
-@router.post("/goto", response_model=MountStatus)
+@router.post("/goto", response_model=MountStatus, dependencies=[Depends(no_series)])
 def goto(body: MountGotoRequest, m: Exos2Mount = Depends(get_mount)):
     _require_connected(m)
     try:
@@ -149,7 +150,7 @@ def park(m: Exos2Mount = Depends(get_mount)):
     return _status(m)
 
 
-@router.post("/sync", response_model=MountStatus)
+@router.post("/sync", response_model=MountStatus, dependencies=[Depends(no_series)])
 def sync(body: MountGotoRequest, m: Exos2Mount = Depends(get_mount)):
     """Setzt die aktuelle Teleskopposition auf die angegebene RA/DEC –
     für die manuelle Erstausrichtung (z. B. nachdem ein bekannter Stern
@@ -159,7 +160,7 @@ def sync(body: MountGotoRequest, m: Exos2Mount = Depends(get_mount)):
     return _status(m)
 
 
-@router.post("/move", response_model=MountStatus)
+@router.post("/move", response_model=MountStatus, dependencies=[Depends(no_series)])
 def move(body: MountMoveRequest, m: Exos2Mount = Depends(get_mount)):
     """Kleine Korrekturbewegung relativ zur aktuellen Position (Nudge),
     z. B. zum Zentrieren eines Objekts nach einem GoTo."""

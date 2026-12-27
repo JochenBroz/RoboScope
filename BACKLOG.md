@@ -263,8 +263,13 @@
       `data/plan/transite_2027.html` und `.csv` (nur lokal). Transite und Minima,
       die samt Vor- und Nachlauf über der Horizontlinie eines Platzes liegen,
       mit Seite der Montierung, Mond und geschätzter Messgenauigkeit.
-- [ ] Serienaufnahme mit fester Belichtung, Stern auf seinen Pixeln halten
-- [ ] Lichtkurve gegen Vergleichssterne schon während der Aufnahme
+- [x] Aufnahmereihe (2026-12-27): endet vor Horizont, Meridian und Durchgang unter
+      dem Pol; optional „Stern festhalten“ mit kleinen GoTo (nur K4b). Nur
+      nachgebildet geprüft, am Himmel noch nicht.
+- [x] Lichtkurve gegen Vergleichssterne schon während der Aufnahme, Ergebnis in
+      `data/series/<Reihe>/` (Bilder, `messung.csv`, `lichtkurve.csv`)
+- [ ] Dunkelbilder und Flats schon in der Lichtkurve in RoboScope verrechnen
+- [ ] Umschlagen am Meridian mitten in der Reihe (braucht Firmware K5)
 
 ## Später / Ideen (nicht priorisiert)
 - [ ] Autostacking / Live-Stacking

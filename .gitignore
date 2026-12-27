@@ -16,6 +16,7 @@ config/telescopes.yaml
 config/horizons/
 data/limits.json
 data/plan/
+data/series/
 
 # Editor / OS
 .DS_Store

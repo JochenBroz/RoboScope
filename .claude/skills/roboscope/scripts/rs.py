@@ -13,6 +13,10 @@
   anfahren ZIEL                 GoTo, wartet auf das Ende
   zentrieren ZIEL               Bild, Lösung, Sync, GoTo bis zur Toleranz (dauert Minuten)
   bild [--s SEK] [--gain G] [--n ANZAHL]     Aufnahme mit Messwerten und Vorschau
+  transite [--tage 14] [--alle]  sichtbare Transite aus dem Jahresplan (ohne Bewegung)
+  reihe ZIEL [--s 30] [--gain 0] [--bis HH:MM | --n ANZAHL] [--halten]   Aufnahmereihe mit Lichtkurve
+  reihe --dunkel|--flat --n ANZAHL [--s SEK] [--gain G]
+  reihe-zustand | reihe-ende
   stop | parken
   tagbetrieb --deckel-ist-drauf | tagbetrieb --aus
 
@@ -23,6 +27,7 @@ import argparse, json, os, sys, tempfile, urllib.error, urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
 
+WURZEL = Path(__file__).resolve().parents[4]
 URL = os.environ.get("ROBOSCOPE_URL", "http://127.0.0.1:8000")
 # Name: RA h, Dec Grad (J2000), Größe in Bogenminuten, Beschreibung. Bildfeld rund 61' x 41'.
 OBJEKTE = {
@@ -263,10 +268,68 @@ def zentrieren(text):
     return 0 if r["converged"] else 1
 
 
+def transite(tage, alle):
+    import csv
+
+    heute = datetime.now() - timedelta(hours=12)
+    dateien = [WURZEL / "data" / "plan" / f"transite_{j}.csv" for j in (heute.year, heute.year + 1)]
+    if not any(d.exists() for d in dateien):
+        raise Fehler(f"Kein Plan vorhanden. Anlegen: uv run python scripts/transitplan.py {heute.year}")
+    for d in dateien:
+        for r in csv.DictReader(d.open()) if d.exists() else ():
+            tag = datetime.fromisoformat(r["Datum"])
+            if heute.date() <= tag.date() <= (heute + timedelta(days=tage)).date() and (alle or r["Bewertung"] == "3"):
+                print(f"{r['Nacht']} {r['Ziel']:<12} {r['mag']} mag, {r['Tiefe']} mmag, Aufnahme {r['Aufnahme ab']} bis {r['Ende']}, Mitte {r['Mitte']}, "
+                      f"Höhe {r['Hoehe']}°, {r['Seite']}, {r['Platz']}, Mond {r['Mond']}")
+
+
+def reihe(a, name):
+    if a.dunkel or a.flat:
+        if name or not a.n:
+            raise Fehler("Dunkelbilder und Flats ohne Ziel, aber mit --n ANZAHL")
+        daten = {"kind": "dunkel" if a.dunkel else "flat"}
+    else:
+        if not name:
+            raise Fehler("Ziel fehlt")
+        z = ziel(name)
+        daten = {"kind": "stern", "name": name if "name" in z else "", "hold": a.halten, **{k: v for k, v in z.items() if k != "name"}}
+        daten["name"] = daten["name"] or name
+        if a.bis:
+            daten["until"] = zeitpunkt(a.bis).isoformat()
+    daten.update(exposure_s=a.s, gain=a.gain, **({"count": a.n} if a.n else {}))
+    api("/series/start", daten, dauer=60)
+    reihe_zustand()
+
+
+def reihe_zustand():
+    s = api("/series/status")
+    if not s["id"]:
+        return print("Seit dem Start des Servers lief keine Reihe.")
+    print(f"{s['name'] or s['kind']}: {s['message']}. {s['captured']}{' von ' + str(s['count']) if s['count'] else ''} Aufnahmen, {s['exposure_s']} s, Gain {s['gain']}")
+    if s["active"] and s["end"]:
+        print(f"Ende spätestens {datetime.fromisoformat(s['end']).astimezone():%H:%M} ({s['end_reason']})")
+    if s["background_percent"] is not None:
+        print(f"Himmel {s['background_percent']} % der Vollaussteuerung")
+    if s["analysis"]:
+        print("Auswertung:", s["analysis"])
+    if s["hold"] != "aus":
+        print(f"Stern festhalten: {s['hold']}, {s['corrections']} Korrekturen")
+    if s["last"]:
+        l, c = s["last"], api("/series/curve")
+        w = [f"Ziel hellstes Pixel {l['target_peak_percent']:.0f} %"] if l["target_peak_percent"] is not None else []
+        w += [f"verschoben um {l['dx']:.0f}/{l['dy']:.0f} Pixel"] if l["dx"] is not None else []
+        print(f"Letztes Bild: {', '.join(w + [l['note']] if l['note'] else w)}")
+        t = f"Lichtkurve: {len(c['binned'])} Mittel über {c['bin_minutes']:.0f} min, {c['comparisons']} Vergleichssterne"
+        if c["scatter_2min_mmag"] is not None:
+            t += f", Streuung {c['scatter_2min_mmag']:.1f} mmag"
+        print(t + "".join(f", {e['label']} {datetime.fromisoformat(e['time']).astimezone():%H:%M}" for e in c["events"]))
+    print("Ordner:", s["folder"])
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     s = p.add_subparsers(dest="b", required=True)
-    for n in ("zustand", "verbinden", "trennen", "stop", "parken"):
+    for n in ("zustand", "verbinden", "trennen", "stop", "parken", "reihe-zustand", "reihe-ende"):
         s.add_parser(n)
     s.add_parser("platz").add_argument("kennung", nargs="?")
     s.add_parser("plan").add_argument("--um")
@@ -277,6 +340,12 @@ def main():
             q.add_argument("--um")
     q = s.add_parser("bild")
     q.add_argument("--s", type=float), q.add_argument("--gain", type=int), q.add_argument("--n", type=int, default=1)
+    q = s.add_parser("transite")
+    q.add_argument("--tage", type=int, default=14), q.add_argument("--alle", action="store_true")
+    q = s.add_parser("reihe")
+    q.add_argument("ziel", nargs="*"), q.add_argument("--s", type=float, default=30.0), q.add_argument("--gain", type=int, default=0)
+    q.add_argument("--n", type=int), q.add_argument("--bis"), q.add_argument("--halten", action="store_true")
+    q.add_argument("--dunkel", action="store_true"), q.add_argument("--flat", action="store_true")
     q = s.add_parser("uhr").add_mutually_exclusive_group(required=True)
     q.add_argument("--stellen", action="store_true"), q.add_argument("--an-der-handbox-geprueft", action="store_true")
     q = s.add_parser("tagbetrieb").add_mutually_exclusive_group(required=True)
@@ -314,6 +383,14 @@ def main():
             return zentrieren(name)
         elif a.b == "bild":
             bild(a.s, a.gain, a.n)
+        elif a.b == "transite":
+            transite(a.tage, a.alle)
+        elif a.b == "reihe":
+            reihe(a, name)
+        elif a.b == "reihe-zustand":
+            reihe_zustand()
+        elif a.b == "reihe-ende":
+            api("/series/stop", post=True), reihe_zustand()
         elif a.b == "stop":
             api("/mount/stop", post=True), print("Angehalten.")
         elif a.b == "parken":

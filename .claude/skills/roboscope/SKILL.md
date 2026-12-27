@@ -18,6 +18,10 @@ Alle Befehle im Ordner RoboScope, `RS` steht für `uv run python .claude/skills/
 | `RS anfahren "M 13"` | **bewegt**, wartet auf das Ende (bis 5 min) |
 | `RS zentrieren "M 13"` | **bewegt**: Bild, Lösung, Sync, erneutes Anfahren |
 | `RS bild --s 10 --gain 250 --n 3` | Aufnahmen mit Messwerten und Vorschaubild |
+| `RS transite [--tage 14] [--alle]` | sichtbare Exoplaneten-Transite und Minima aus dem Jahresplan |
+| `RS reihe "HAT-P-32 b" --s 30 --gain 0 [--bis 01:20] [--halten]` | Aufnahmereihe mit Lichtkurve; `--halten` **bewegt** in kleinen Schritten |
+| `RS reihe --dunkel --s 30 --gain 0 --n 30` | Dunkelbilder (Deckel drauf), ebenso `--flat` |
+| `RS reihe-zustand` / `RS reihe-ende` | Fortschritt und Messgüte / nach dem laufenden Bild beenden |
 | `RS stop` / `RS parken` | anhalten / **bewegt** in die Grundstellung |
 
 ## Regeln
@@ -49,6 +53,16 @@ In der Shell (zsh) `rs() { uv run python .claude/skills/roboscope/scripts/rs.py 
 - Belichtung: Hintergrund etwa 10 bis 30 %, möglichst wenig gesättigt. Mit 2 bis 10 s anfangen. Die Montierung hat keine Nachführkontrolle, längere Zeiten erst nach Prüfung auf Striche.
 - Restlaufzeit aus `pruefen` beachten. Die Montierung hält **nicht** an, wenn ein Ziel hinter Bäume wandert. Vorher ein neues Ziel nehmen.
 - Meridian: Bei Zielen im Osten hält die Handbox die Nachführung kurz vor dem Meridian an, die Bilder werden dann strichförmig. Keine Reihe über diesen Zeitpunkt planen; danach neu `anfahren` (die Montierung schlägt um, also großer Schwenk) und `zentrieren`.
+
+**Lichtkurve (Transit, Veränderlicher):** Plan für ein Jahr mit `uv run python scripts/transitplan.py 2027`, er enthält Standortdaten und bleibt lokal.
+1. Eine Stunde vor „Aufnahme ab“ beginnen: scharfstellen, `anfahren`, `zentrieren`. Danach leicht unscharf stellen, Sterndurchmesser etwa 6 bis 10 Pixel.
+2. `RS bild --s 30 --gain 0` und dann `reihe`. „Ziel hellstes Pixel“ soll zwischen 15 und 70 % liegen, sonst Reihe beenden und Belichtung ändern. Danach nichts mehr verstellen.
+3. Solange die Reihe läuft, sind Kamera und Fahrten gesperrt. `RS stop` und `RS parken` gehen immer und beenden sie. Der Mac bleibt wach, der Deckel des Mac muss offen bleiben.
+4. Die Reihe endet von selbst vor dem Horizont, vor dem Meridian und vor dem Durchgang unter dem Pol; dort hält sie auch die Montierung an, weil K4b sonst umschwenkt. Nach dem Meridian neu anfahren, zentrieren und eine zweite Reihe beginnen.
+5. `--halten` ist an der echten Montierung noch nicht erprobt: beim ersten Mal in `reihe-zustand` prüfen, ob die Verschiebung klein bleibt. Es schaltet sich ab, wenn Korrekturen nicht helfen.
+6. Dunkelbilder und Flats mit gleicher Belichtung (Dunkel) und unverändertem Fokus (Flats) am selben Abend. Die Lichtkurve in RoboScope benutzt sie nicht, sie sind für die spätere Auswertung, z. B. mit HOPS.
+
+Streuung bis 5 mmag je 2 Minuten ist gut genug für tiefe Transite. Einen Transit erst melden, wenn Ein- und Austritt zur erwarteten Zeit zu sehen sind, nicht aus einem einzelnen Abfall.
 
 **Ende:** `RS parken`, mit `RS zustand` warten, bis DEC nahe 90° steht, `RS trennen`. Dann schaltet der Nutzer aus und setzt den Deckel auf.
 

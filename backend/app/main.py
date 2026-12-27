@@ -25,7 +25,7 @@ logging.basicConfig(
 from fastapi import FastAPI  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 
-from backend.app.api import calibration, camera, goto, limits, mount  # noqa: E402
+from backend.app.api import calibration, camera, goto, limits, mount, series  # noqa: E402
 
 app = FastAPI(
     title="RoboScope",
@@ -38,6 +38,7 @@ app.include_router(mount.router, prefix="/api/mount", tags=["mount"])
 app.include_router(calibration.router, prefix="/api/calibration", tags=["calibration"])
 app.include_router(goto.router, prefix="/api/goto", tags=["goto"])
 app.include_router(limits.router, prefix="/api/limits", tags=["limits"])
+app.include_router(series.router, prefix="/api/series", tags=["series"])
 
 
 @app.get("/api/health")

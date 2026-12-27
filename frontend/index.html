@@ -94,6 +94,15 @@
     border-radius: 3px;
     font-family: inherit;
   }
+  input[type="text"], input[type="time"] {
+    background: #000;
+    border: 1px solid var(--red-faint);
+    color: var(--red);
+    padding: 5px 8px;
+    border-radius: 3px;
+    font-family: inherit;
+    color-scheme: dark;
+  }
   input[type="number"]:focus { outline: none; border-color: var(--red); }
 
   button {
@@ -312,6 +321,33 @@
       Zielfeld wie oben.</div>
   </section>
 
+  <section>
+    <h2>Lichtkurve</h2>
+    <div class="row">
+      <label for="se-kind">Art</label>
+      <select id="se-kind" onchange="seriesKind()">
+        <option value="stern">Ziel</option><option value="dunkel">Dunkelbilder</option><option value="flat">Flats</option>
+      </select>
+      <input type="text" id="se-name" placeholder="z. B. HAT-P-32 b, RZ Cas" />
+      <label for="se-exp">Belichtung (s)</label>
+      <input type="number" id="se-exp" value="30" min="0.001" step="1" />
+      <label for="se-gain">Gain</label>
+      <input type="number" id="se-gain" value="0" min="0" max="600" step="1" />
+    </div>
+    <div class="row">
+      <label for="se-until">Ende (Uhrzeit)</label>
+      <input type="time" id="se-until" />
+      <label for="se-count">oder Anzahl</label>
+      <input type="number" id="se-count" min="1" step="1" />
+      <label><input type="checkbox" id="se-hold" /> Stern festhalten (bewegt)</label>
+      <button id="se-start" class="primary" onclick="startSeries()">Reihe starten</button>
+      <button id="se-stop" onclick="stopSeries()" disabled>Reihe beenden</button>
+    </div>
+    <div id="se-status" class="muted">Keine Reihe.</div>
+    <canvas id="se-chart" style="display:none;width:100%;height:320px;margin-top:10px" role="img" aria-label="Lichtkurve"></canvas>
+    <div id="se-note" class="hint">Vorher das Ziel anfahren und zentrieren. Die Reihe endet von selbst vor dem Horizont und vor dem Meridian.</div>
+  </section>
+
   <div id="log"></div>
 
 <script>
@@ -320,6 +356,7 @@ const MOUNT_API = "/api/mount";
 const CALIB_API = "/api/calibration";
 const GOTO_API = "/api/goto";
 const LIMITS_API = "/api/limits";
+const SERIES_API = "/api/series";
 
 function log(msg, isError) {
   const el = document.getElementById("log");
@@ -957,6 +994,135 @@ refreshCalibrationSamples();
 loadCalibrationResult();
 setInterval(refreshStatus, 4000);
 setInterval(refreshMountStatus, 3000);
+
+// -- Lichtkurve -------------------------------------------------------------
+let seriesSeen = "";
+const el = (id) => document.getElementById(id);
+const clock = (t) => new Date(t).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+
+function seriesKind() {
+  const star = el("se-kind").value === "stern";
+  for (const id of ["se-name", "se-until", "se-hold"]) el(id).disabled = !star;
+}
+
+async function startSeries() {
+  const kind = el("se-kind").value;
+  const body = { kind, exposure_s: parseFloat(el("se-exp").value), gain: parseInt(el("se-gain").value, 10) };
+  if (el("se-count").value) body.count = parseInt(el("se-count").value, 10);
+  if (kind === "stern") {
+    body.name = el("se-name").value.trim();
+    body.hold = el("se-hold").checked;
+    if (el("se-until").value) {
+      const [h, m] = el("se-until").value.split(":").map(Number);
+      const end = new Date();
+      end.setHours(h, m, 0, 0);
+      if (end <= new Date()) end.setDate(end.getDate() + 1);
+      body.until = end.toISOString();
+    }
+  }
+  try {
+    if (liveActive) stopLive();
+    await apiCall(SERIES_API, "/start", jsonPost(body));
+    log("Aufnahmereihe gestartet.");
+  } catch (e) {
+    log("Aufnahmereihe nicht gestartet: " + e.message, true);
+  }
+  refreshSeries();
+}
+
+async function stopSeries() {
+  try {
+    await apiCall(SERIES_API, "/stop", { method: "POST" });
+  } catch (e) {
+    log("Beenden fehlgeschlagen: " + e.message, true);
+  }
+  refreshSeries();
+}
+
+async function refreshSeries() {
+  let s;
+  try {
+    s = await apiCall(SERIES_API, "/status");
+  } catch (e) {
+    return;
+  }
+  el("se-start").disabled = s.active;
+  el("se-stop").disabled = !s.active;
+  if (!s.id) return;
+  const parts = [s.message, s.captured + (s.count ? " von " + s.count : "") + " Aufnahmen"];
+  if (s.active && s.end) parts.push("Ende " + clock(s.end) + " (" + s.end_reason + ")");
+  if (s.analysis) parts.push(s.analysis);
+  if (s.background_percent !== null) parts.push("Himmel " + s.background_percent + " %");
+  if (s.last && s.last.target_peak_percent !== null) parts.push("Stern hellstes Pixel " + s.last.target_peak_percent.toFixed(0) + " %");
+  if (s.last && s.last.hfr !== null) parts.push("Sternradius " + s.last.hfr.toFixed(1) + " px");
+  if (s.last && s.last.note) parts.push(s.last.note);
+  if (s.hold !== "aus") parts.push("Festhalten: " + s.hold + ", " + s.corrections + " Korrekturen");
+  el("se-status").textContent = (s.name ? s.name + ": " : "") + parts.join(" · ");
+  const key = s.id + s.analysed;
+  if (key === seriesSeen) return;
+  seriesSeen = key;
+  try {
+    drawCurve(await apiCall(SERIES_API, "/curve"));
+  } catch (e) {
+    seriesSeen = "";
+  }
+}
+
+function drawCurve(c) {
+  const cv = el("se-chart");
+  const pts = c.times.map((t, i) => [Date.parse(t), c.relative[i]]).filter((p) => p[1] !== null);
+  cv.style.display = pts.length > 1 ? "block" : "none";
+  if (pts.length < 2) return;
+  const ratio = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  cv.width = W * ratio;
+  cv.height = H * ratio;
+  const g = cv.getContext("2d");
+  g.scale(ratio, ratio);
+  const L = 64, R = 12, T = 22, B = 26;
+  const bin = c.binned.map((b) => [Date.parse(b.time), b.relative]);
+  const sorted = pts.map((p) => p[1]).sort((a, b) => a - b);
+  const cut = (q) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
+  let lo = Math.min(cut(0.01), ...bin.map((b) => b[1])), hi = Math.max(cut(0.99), ...bin.map((b) => b[1]));
+  const pad = Math.max(0.005, 0.12 * (hi - lo));
+  lo -= pad;
+  hi += pad;
+  const t0 = pts[0][0], t1 = Math.max(pts[pts.length - 1][0], t0 + 6e5);
+  const x = (t) => L + ((t - t0) / (t1 - t0)) * (W - L - R), y = (v) => T + ((hi - v) / (hi - lo)) * (H - T - B);
+  g.font = "11px ui-monospace, Menlo, monospace";
+  g.lineWidth = 1;
+  const step = [0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1].find((d) => (hi - lo) / d <= 7) || 2;
+  g.textAlign = "right";
+  for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) {
+    g.strokeStyle = "#330000";
+    g.beginPath(); g.moveTo(L, y(v)); g.lineTo(W - R, y(v)); g.stroke();
+    g.fillStyle = "#c03030";
+    g.fillText((v * 100).toFixed(step < 0.01 ? 1 : 0) + " %", L - 6, y(v) + 4);
+  }
+  const grid = [5, 10, 15, 30, 60, 120].find((m) => (t1 - t0) / 6e4 / m <= Math.max(3, W / 110)) || 240;
+  g.textAlign = "center";
+  for (let t = Math.ceil(t0 / (grid * 6e4)) * grid * 6e4; t <= t1; t += grid * 6e4) g.fillText(clock(t), x(t), H - 8);
+  for (const e of c.events) {
+    const t = Date.parse(e.time);
+    if (t < t0 || t > t1) continue;
+    g.strokeStyle = "#a52020";
+    g.setLineDash([4, 4]);
+    g.beginPath(); g.moveTo(x(t), T); g.lineTo(x(t), H - B); g.stroke();
+    g.setLineDash([]);
+    g.fillStyle = "#ff6a6a";
+    g.fillText(e.label, Math.max(L + 24, Math.min(W - R - 24, x(t))), 13);
+  }
+  const dot = (p, r) => { if (p[1] >= lo && p[1] <= hi) { g.beginPath(); g.arc(x(p[0]), y(p[1]), r, 0, 7); g.fill(); } };
+  g.fillStyle = "#7a1c1c";
+  pts.forEach((p) => dot(p, 1.6));
+  g.fillStyle = "#ff6a6a";
+  bin.forEach((p) => dot(p, 3.2));
+  const out = c.events.filter((e) => Date.parse(e.time) > t1).map((e) => e.label + " " + clock(e.time));
+  el("se-note").textContent = "Kleine Punkte: Einzelbilder, große: Mittel über " + c.bin_minutes + " Minuten. " + c.comparisons + " Vergleichssterne zählen." +
+    (c.scatter_2min_mmag !== null ? " Streuung der Mittel " + c.scatter_2min_mmag.toFixed(1) + " mmag." : "") + (out.length ? " Noch zu erwarten: " + out.join(", ") + "." : "");
+}
+
+refreshSeries();
+setInterval(refreshSeries, 3000);
 </script>
 </body>
 </html>

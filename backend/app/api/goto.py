@@ -89,6 +89,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from backend.app.api.calibration import _model_path
 from backend.app.api.camera import _do_capture, _do_solve, get_camera
+from backend.app.api.guard import no_series
 from backend.app.api.mount import get_mount
 from backend.app.astro.catalog import resolve_target
 from backend.app.astro.coordinates import j2000_to_date
@@ -350,7 +351,7 @@ def _handbox_center(
     return result(False, f"Nicht konvergiert nach {body.max_iterations} Iteration(en) (Toleranz {body.tolerance_arcsec}\").")
 
 
-@router.post("/target", response_model=GotoTargetResult)
+@router.post("/target", response_model=GotoTargetResult, dependencies=[Depends(no_series)])
 def goto_target(body: GotoTargetRequest, mount: Exos2Mount = Depends(get_mount)):
     if not mount.is_connected:
         raise HTTPException(status_code=409, detail="Montierung nicht verbunden")
@@ -414,7 +415,7 @@ def goto_target(body: GotoTargetRequest, mount: Exos2Mount = Depends(get_mount))
     )
 
 
-@router.post("/center", response_model=GotoCenterResult)
+@router.post("/center", response_model=GotoCenterResult, dependencies=[Depends(no_series)])
 def goto_center(
     body: GotoCenterRequest,
     mount: Exos2Mount = Depends(get_mount),

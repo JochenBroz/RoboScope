@@ -31,6 +31,8 @@ from backend.app.astro.site import now_utc, parse_capture_time
 from backend.app.drivers.mount_exos2 import Exos2Mount, separation_arcsec
 from backend.app.models.schemas import CameraSettingsRequest, CameraStatus, CaptureInfo, PlateSolveResult
 from backend.app.platesolve import astap
+from backend.app.api.guard import no_series
+from backend.app.series import get_series
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -120,13 +122,13 @@ def connect(cam: AsiCamera = Depends(get_camera)):
     return _status(cam)
 
 
-@router.post("/disconnect", response_model=CameraStatus)
+@router.post("/disconnect", response_model=CameraStatus, dependencies=[Depends(no_series)])
 def disconnect(cam: AsiCamera = Depends(get_camera)):
     cam.disconnect()
     return _status(cam)
 
 
-@router.post("/settings", response_model=CameraStatus)
+@router.post("/settings", response_model=CameraStatus, dependencies=[Depends(no_series)])
 def set_settings(body: CameraSettingsRequest, cam: AsiCamera = Depends(get_camera)):
     if not cam.is_connected:
         raise HTTPException(status_code=409, detail="Kamera nicht verbunden")
@@ -167,7 +169,7 @@ def _do_solve(capture_id: str) -> astap.SolveResult:
     )
 
 
-@router.post("/capture", response_model=CaptureInfo)
+@router.post("/capture", response_model=CaptureInfo, dependencies=[Depends(no_series)])
 def capture(cam: AsiCamera = Depends(get_camera), mount: Exos2Mount = Depends(get_mount)):
     capture_id = _do_capture(cam, mount)
     return _read_capture_info(capture_id)
@@ -256,7 +258,7 @@ def preview(capture_id: str):
     return Response(content=imaging.to_png_bytes(fits.getdata(path)), media_type="image/png")
 
 
-@router.get("/live")
+@router.get("/live", dependencies=[Depends(no_series)])
 def live_view(cam: AsiCamera = Depends(get_camera)):
     """Fortlaufender MJPEG-Stream (aktuelle Gain/Belichtungs-Einstellungen)
     zum Fokussieren. Einfach als <img src="/api/camera/live"> einbinden.
@@ -270,7 +272,7 @@ def live_view(cam: AsiCamera = Depends(get_camera)):
 
     def frame_generator():
         frame_count = 0
-        while True:
+        while not get_series().active:
             try:
                 data = cam.capture()
             except Exception as exc:
