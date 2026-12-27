@@ -16,6 +16,7 @@ class FakeExos2Mount:
 
     def __init__(self):
         self._connected = False
+        self.handbox_sync = False
         self.site_lon: float | None = None
         self.site_lat: float | None = None
         self._ra = 0.0

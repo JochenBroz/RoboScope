@@ -284,7 +284,8 @@
     <div id="goto-result" class="hint">Noch kein Ziel angefahren.</div>
     <div class="hint">Nutzt die zuletzt berechnete RoboScope-Kalibrierung, um die reale
       Himmelsposition in Teleskop-RA/DEC umzurechnen, und fährt sie an. Ohne Kalibrierung
-      wird abgelehnt. Namensauflösung braucht Internet (Sesame).</div>
+      wird abgelehnt. Mit der Handbox-Firmware K4b (wird erkannt) rechnet stattdessen die
+      Handbox; eine Kalibrierung ist dann nicht nötig. Namensauflösung braucht Internet (Sesame).</div>
     <div id="center-result" class="hint">Noch nicht feinzentriert.</div>
     <div class="hint">"Feinzentrieren" nimmt nach dem GoTo ein Bild auf, löst es und fährt den
       gemessenen Restfehler direkt an - ohne Kalibriermodell, rein aus dem tatsächlichen
@@ -569,7 +570,7 @@ async function solveCapture(id) {
       el.innerHTML =
         "Plate-Solve " + id + ": RA " + r.ra_hours.toFixed(4) + "h &nbsp; DEC " + r.dec_deg.toFixed(3) +
         "° &nbsp; Rotation " + r.rotation_deg.toFixed(2) + "° &nbsp; Pixelskala " +
-        r.pixel_scale_arcsec.toFixed(2) + '"/px';
+        r.pixel_scale_arcsec.toFixed(2) + '"/px' + (r.sync_message ? " &nbsp; " + r.sync_message : "");
       log("Plate-Solve erfolgreich: " + id);
       await loadCaptures(); // Tabelle direkt mit der gelösten RA/DEC-Spalte aktualisieren
       refreshCalibrationSamples(); // die Aufnahme könnte jetzt als Kalibrierpunkt taugen
@@ -660,9 +661,10 @@ async function runGoto() {
     el.innerHTML =
       "Ziel " + (r.target_name || "") + ": reale RA/DEC " + r.real_ra_hours.toFixed(4) + "h / " +
       r.real_dec_deg.toFixed(3) + "° &middot; angefahrene Teleskop-RA/DEC " +
-      r.scope_ra_hours.toFixed(4) + "h / " + r.scope_dec_deg.toFixed(3) + "° &middot; Kalibrierung vom " +
-      formatTime(r.calibration_fitted_at_utc) + " (RMS " + r.calibration_rms_arcsec.toFixed(1) + '")';
-    log("GoTo " + name + " gestartet.");
+      r.scope_ra_hours.toFixed(4) + "h / " + r.scope_dec_deg.toFixed(3) + "° &middot; " +
+      (r.handbox_sync ? "Koordinaten von heute, Ausrichtung durch die Handbox" :
+        "Kalibrierung vom " + formatTime(r.calibration_fitted_at_utc) + " (RMS " + r.calibration_rms_arcsec.toFixed(1) + '")');
+    log("GoTo " + name + (r.handbox_sync ? " beendet." : " gestartet."));
   } catch (e) {
     el.textContent = "GoTo fehlgeschlagen.";
     log("GoTo fehlgeschlagen: " + e.message, true);

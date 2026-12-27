@@ -18,7 +18,7 @@ import math
 
 import numpy as np
 from astropy import units as u
-from astropy.coordinates import AltAz, EarthLocation, SkyCoord
+from astropy.coordinates import FK5, AltAz, EarthLocation, SkyCoord
 from astropy.time import Time
 
 
@@ -27,6 +27,16 @@ def radec_to_altaz(ra_hours: float, dec_deg: float, location: EarthLocation, tim
     coord = SkyCoord(ra=ra_hours * u.hourangle, dec=dec_deg * u.deg, frame="icrs")
     altaz = coord.transform_to(AltAz(obstime=time, location=location))
     return float(altaz.alt.deg), float(altaz.az.deg)
+
+
+def j2000_to_date(ra_hours: float, dec_deg: float, time: Time) -> tuple[float, float]:
+    """RA/DEC J2000 -> mittlerer Ort des Datums (nur Präzession, 2026 bis zu
+    rund 9'). Diese Koordinaten erwartet die Handbox bei GoTo und Sync; sie
+    selbst rechnet ihre Kataloge ebenso um. Braucht keine IERS-Daten, geht
+    also auch ohne Internet."""
+    coord = SkyCoord(ra=ra_hours * u.hourangle, dec=dec_deg * u.deg, frame=FK5(equinox="J2000"))
+    now = coord.transform_to(FK5(equinox=time))
+    return float(now.ra.hourangle) % 24.0, float(now.dec.deg)
 
 
 def altaz_to_radec(alt_deg: float, az_deg: float, location: EarthLocation, time: Time) -> tuple[float, float]:

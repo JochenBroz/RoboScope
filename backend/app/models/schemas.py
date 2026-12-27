@@ -36,6 +36,9 @@ class CaptureInfo(BaseModel):
     # gelöst wurde.
     solved_ra_hours: float | None = None
     solved_dec_deg: float | None = None
+    # True: Position stammt von einer Handbox, die ihre Aufstellung selbst
+    # korrigiert (Firmware K4b) - taugt nicht als RoboScope-Kalibrierpunkt.
+    handbox_sync: bool = False
 
 
 class PlateSolveResult(BaseModel):
@@ -45,6 +48,10 @@ class PlateSolveResult(BaseModel):
     rotation_deg: float | None = None
     pixel_scale_arcsec: float | None = None
     message: str = ""
+    # Nur mit Handbox-Firmware K4b: wurde die Lösung als Sync übernommen?
+    # None = nicht gesendet (Grund in sync_message).
+    sync_accepted: bool | None = None
+    sync_message: str = ""
 
 
 class CalibrationSampleInfo(BaseModel):
@@ -80,6 +87,8 @@ class MountStatus(BaseModel):
     dec_deg: float | None = None
     site_longitude_deg: float | None = None
     site_latitude_deg: float | None = None
+    # Handbox-Firmware K4b erkannt: Die Handbox korrigiert die Aufstellung selbst.
+    handbox_sync: bool = False
 
 
 class MountGotoRequest(BaseModel):
@@ -114,11 +123,14 @@ class GotoTargetResult(BaseModel):
     real_ra_hours: float
     real_dec_deg: float
     # Was der Montierung tatsächlich als Ziel geschickt wurde (nach
-    # Anwendung des inversen Kalibriermodells, siehe calibration/roboscope.py).
+    # Anwendung des inversen Kalibriermodells, siehe calibration/roboscope.py;
+    # mit Handbox-Firmware K4b: Himmelskoordinaten für das Datum von heute).
     scope_ra_hours: float
     scope_dec_deg: float
-    calibration_fitted_at_utc: str
-    calibration_rms_arcsec: float
+    # None mit Handbox-Firmware K4b (Kalibriermodell unbenutzt).
+    calibration_fitted_at_utc: str | None = None
+    calibration_rms_arcsec: float | None = None
+    handbox_sync: bool = False
 
 
 class GotoCenterRequest(BaseModel):
@@ -151,6 +163,7 @@ class CenteringStepInfo(BaseModel):
     residual_arcsec: float
     applied_dra_deg: float
     applied_ddec_deg: float
+    sync_accepted: bool | None = None  # nur mit Handbox-Firmware K4b
 
 
 class GotoCenterResult(BaseModel):

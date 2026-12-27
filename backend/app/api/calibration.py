@@ -66,7 +66,8 @@ def _usable_samples() -> list[CalibrationSampleInfo]:
         except HTTPException:
             continue  # Datei zwischen glob() und Lesen verschwunden o.ä. - überspringen
         if (
-            info.scope_ra_hours is not None
+            not info.handbox_sync
+            and info.scope_ra_hours is not None
             and info.scope_dec_deg is not None
             and info.solved_ra_hours is not None
             and info.solved_dec_deg is not None

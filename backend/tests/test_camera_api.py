@@ -218,6 +218,7 @@ def test_capture_without_mount_connected_has_no_scope_position(client, fake_came
 def test_capture_embeds_mount_position_when_connected(client, fake_camera):
     class FakeConnectedMount:
         is_connected = True
+        handbox_sync = False
 
         def get_position(self):
             return 5.575, -5.39
@@ -268,6 +269,7 @@ def test_unsolved_capture_has_no_solved_coordinates(client, fake_camera):
 def test_capture_with_mount_connected_but_no_position_yet(client, fake_camera):
     class FakeConnectedMountNoFix:
         is_connected = True
+        handbox_sync = False
 
         def get_position(self):
             return None, None  # z. B. direkt nach connect(), noch keine Meldung eingetroffen

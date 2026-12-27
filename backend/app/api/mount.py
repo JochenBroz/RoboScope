@@ -53,6 +53,7 @@ def _status(m: Exos2Mount) -> MountStatus:
         dec_deg=dec,
         site_longitude_deg=m.site_lon,
         site_latitude_deg=m.site_lat,
+        handbox_sync=m.is_connected and m.handbox_sync,
     )
 
 

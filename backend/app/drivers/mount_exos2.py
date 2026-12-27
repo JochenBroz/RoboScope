@@ -51,6 +51,7 @@ import os
 import struct
 import threading
 import time
+from dataclasses import dataclass
 
 import numpy as np
 import serial
@@ -103,6 +104,40 @@ def resolve_port() -> str:
     return chosen.device
 
 
+class HandboxError(RuntimeError):
+    """Die Handbox hat einen GoTo oder Sync nicht (wie erwartet) ausgeführt."""
+
+
+@dataclass(frozen=True)
+class HandboxStatus:
+    """Antwort auf die Statusabfrage 0x27 (eigene Handbox-Firmware)."""
+
+    state: int
+    flags: int
+    version: int
+
+    IDLE = 0
+    GOTO = 1
+    TRACKING = 2
+    MANUAL = 3
+    PARKING = 4
+    PARKED = 5
+    BELOW_HORIZON = 6
+    NO_MOUNT = 7
+
+
+_STATE_TEXT = {
+    0: "steht", 1: "GoTo läuft", 2: "führt nach", 3: "wird von Hand bewegt",
+    4: "fährt in die Parkposition", 5: "geparkt", 6: "Ziel unter dem Horizont", 7: "keine Montierung an der Handbox",
+}
+
+
+def separation_arcsec(ra1_h: float, dec1: float, ra2_h: float, dec2: float) -> float:
+    a1, d1, a2, d2 = np.radians([ra1_h * 15.0, dec1, ra2_h * 15.0, dec2])
+    h = np.sin((d1 - d2) / 2) ** 2 + np.cos(d1) * np.cos(d2) * np.sin((a1 - a2) / 2) ** 2
+    return float(np.degrees(2 * np.arcsin(np.sqrt(min(1.0, h)))) * 3600.0)
+
+
 class Exos2Mount:
     _HEADER = b"\x55\xaa\x01\x09"
     _CMDS = {
@@ -119,10 +154,15 @@ class Exos2Mount:
         "sync": b"\x24",
         "set_site": b"\x25",
         "set_data": b"\x26",
+        "status": b"\x27",  # nur eigene Handbox-Firmware; das Original kennt den Befehl nicht
     }
     # Reine Empfangs-Kennungen: NIEMALS an die Montierung senden (siehe Moduldoc).
     _REPORT_SITE_LOCATION = 0xFE
     _REPORT_POSITION = 0xFF
+    _REPORT_STATUS = 0xFD
+    # Ab dieser Version der Statusantwort (Firmware K4b) nutzt die Handbox die
+    # Koordinaten eines Sync als Messpunkt und rechnet die Aufstellung selbst.
+    _SYNC_STATUS_VERSION = 2
     # Nach dieser Zeit ohne neue Positionsmeldung gilt die letzte Position als veraltet.
     _POSITION_STALE_AFTER_S = 5.0
 
@@ -147,6 +187,17 @@ class Exos2Mount:
         self._last_dec: float | None = None
         self._last_position_at: float | None = None
         self._site_ready = threading.Event()
+        # True: Handbox-Firmware K4b (oder neuer). Dann sind alle Koordinaten
+        # zur Montierung wirkliche Himmelskoordinaten für das Datum von heute,
+        # und das RoboScope-Kalibriermodell darf NICHT zusätzlich wirken.
+        self.handbox_sync = False
+        self._status: HandboxStatus | None = None
+        self._status_ready = threading.Event()
+        self._status_lock = threading.Lock()
+        self._status_timeout = 1.5
+        # Die Handbox nimmt je Hauptschleifendurchlauf (bis rund 0,25 s) einen
+        # Befehl an und verwirft Bytes, die vorher eintreffen.
+        self._command_gap = 0.5
         # Wie lange connect() maximal auf die erste Standort-Meldung wartet,
         # bevor es (einmal) erneut anfragt bzw. schließlich aufgibt. Als
         # Instanzattribut statt Konstante, damit Tests es verkürzen können,
@@ -185,7 +236,22 @@ class Exos2Mount:
             self._write_command("site")
             self.site_lon, self.site_lat = self._wait_for_site(self._site_wait_timeout)
         logger.info("Mount verbunden (%s): Site LON=%s LAT=%s", port, self.site_lon, self.site_lat)
+        self.handbox_sync = self._detect_handbox_sync()
         atexit.register(self.disconnect)
+
+    def _detect_handbox_sync(self) -> bool:
+        time.sleep(self._command_gap)
+        status = self.query_status(attempts=2)
+        if status is None:
+            # Laut Referenz-Treiber stellt die Original-Firmware nach einem
+            # unbekannten Befehl die Positionsmeldung ein, bis wieder ein
+            # gültiger kommt - deshalb noch einmal den Standort anfragen.
+            self._write_command("site")
+            logger.info("Handbox ohne Statusabfrage: RoboScope rechnet mit dem eigenen Kalibriermodell.")
+            return False
+        supported = status.version >= self._SYNC_STATUS_VERSION
+        logger.info("Handbox meldet Status (Version %d), Sync mit Koordinaten: %s", status.version, supported)
+        return supported
 
     def _wait_for_site(self, timeout: float) -> tuple[float | None, float | None]:
         self._site_ready.wait(timeout)
@@ -275,6 +341,12 @@ class Exos2Mount:
 
     def _handle_frame(self, frame: bytes) -> None:
         report_id = frame[4]
+        if report_id == self._REPORT_STATUS:
+            if sum(frame[4:12]) & 0xFF == frame[12]:
+                with self._state_lock:
+                    self._status = HandboxStatus(state=frame[5], flags=frame[6], version=frame[11])
+                self._status_ready.set()
+            return
         val1 = struct.unpack("<f", frame[5:9])[0]
         val2 = struct.unpack("<f", frame[9:13])[0]
         if report_id == self._REPORT_SITE_LOCATION:
@@ -336,6 +408,86 @@ class Exos2Mount:
         if not self.validate_coordinates(ra_hours, dec_deg):
             raise ValueError(f"RA/DEC außerhalb des gültigen Bereichs: {ra_hours}h, {dec_deg}°")
         self._write_float_command("goto", ra_hours, dec_deg)
+
+    # -- Handbox-Firmware K4b: Status, GoTo mit Ende, geprüfter Sync ------------
+    def query_status(self, attempts: int = 3) -> HandboxStatus | None:
+        """Fragt den Zustand der Handbox ab (0x27). None ohne Antwort."""
+        with self._status_lock:
+            for _ in range(attempts):
+                self._status_ready.clear()
+                self._write_command("status")
+                if self._status_ready.wait(self._status_timeout):
+                    with self._state_lock:
+                        return self._status
+        return None
+
+    def _require_status(self) -> HandboxStatus:
+        status = self.query_status()
+        if status is None:
+            raise HandboxError("Handbox antwortet nicht auf die Statusabfrage")
+        return status
+
+    def goto_and_wait(
+        self, ra_hours: float, dec_deg: float, timeout_s: float = 300.0, poll_interval_s: float = 1.0
+    ) -> None:
+        """GoTo (Himmelskoordinaten, Datum von heute) und warten, bis die
+        Handbox „führt nach“ meldet. HandboxError bei Abbruch, Horizont,
+        fehlender Antwort oder Zeitüberschreitung."""
+        self.slew_to(ra_hours, dec_deg)
+        deadline = time.monotonic() + timeout_s
+        started, resent, arrived = False, False, 0
+        while time.monotonic() < deadline:
+            time.sleep(poll_interval_s)
+            state = self._require_status().state
+            if state == HandboxStatus.GOTO:
+                started, arrived = True, 0
+                continue
+            if state == HandboxStatus.BELOW_HORIZON:
+                raise HandboxError("Ziel liegt laut Handbox unter dem Horizont")
+            if state == HandboxStatus.TRACKING:
+                ra, dec = self.get_position()
+                near = ra is not None and separation_arcsec(ra, dec, ra_hours, dec_deg) < 1800.0
+                if near:
+                    arrived += 1
+                    if arrived >= 2:
+                        return
+                    continue
+                if started or ra is None:
+                    continue  # Positionsmeldung (etwa 1x/s) hinkt noch hinterher
+            if not started and not resent:
+                logger.warning("GoTo kam bei der Handbox nicht an (Zustand: %s), sende erneut.", _STATE_TEXT.get(state, state))
+                self.slew_to(ra_hours, dec_deg)
+                resent = True
+                continue
+            raise HandboxError(f"GoTo nicht beendet, Handbox meldet: {_STATE_TEXT.get(state, state)}")
+        raise HandboxError(f"GoTo nach {timeout_s:.0f} s nicht beendet")
+
+    def sync_checked(self, ra_hours: float, dec_deg: float, timeout_s: float = 5.0) -> bool:
+        """Meldet der Handbox, wohin das Rohr wirklich zeigt (Himmels-
+        koordinaten, Datum von heute). True, wenn sie den Messpunkt übernommen
+        hat: Dann meldet sie genau diesen Ort als Position. Die Montierung
+        rückt dabei nicht nach. HandboxError, wenn sie nicht nachführt."""
+        if not self.validate_coordinates(ra_hours, dec_deg):
+            raise ValueError(f"RA/DEC außerhalb des gültigen Bereichs: {ra_hours}h, {dec_deg}°")
+        state = self._require_status().state
+        if state != HandboxStatus.TRACKING:
+            raise HandboxError(f"Sync nur bei laufender Nachführung möglich, Handbox meldet: {_STATE_TEXT.get(state, state)}")
+        time.sleep(self._command_gap)
+        self.sync(ra_hours, dec_deg)
+        sent = time.monotonic()
+        accepted = False
+        while not accepted and time.monotonic() - sent < timeout_s:
+            time.sleep(0.2)
+            with self._state_lock:
+                fresh = self._last_position_at is not None and self._last_position_at > sent + 0.1
+                ra, dec = self._last_ra, self._last_dec
+            accepted = fresh and separation_arcsec(ra, dec, ra_hours, dec_deg) < 30.0
+        state = self._require_status().state
+        if state != HandboxStatus.TRACKING:
+            raise HandboxError(f"Nach dem Sync führt die Montierung nicht mehr nach (Meridian?), Handbox meldet: {_STATE_TEXT.get(state, state)}")
+        if not accepted:
+            logger.warning("Handbox hat den Sync auf %.4fh/%.3f° nicht übernommen.", ra_hours, dec_deg)
+        return accepted
 
     def stop(self) -> None:
         self._write_command("stop")

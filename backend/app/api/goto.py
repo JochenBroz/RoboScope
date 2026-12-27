@@ -66,6 +66,13 @@ brauchen - das dürfte einen Teil der Nicht-Konvergenz-Symptome erklären,
 unabhängig vom Delta-Rechenfehler oben. Beide Fixes (Korrekturrechnung UND
 Warten-auf-Einschwingen) sind jetzt zusammen drin.
 
+HANDBOX-FIRMWARE K4b (`mount.handbox_sync`, wird beim Verbinden erkannt): Die
+Handbox bestimmt die Aufstellung selbst aus den Syncs. RoboScope rechnet dann nur
+J2000 auf das Datum von heute um; das Kalibriermodell wird weder gebraucht noch
+angewandt (sonst würde doppelt korrigiert). /center meldet jedes gelöste Bild als
+Sync und fährt dasselbe Ziel erneut an. Das Ende des GoTo kommt aus der
+Statusabfrage statt aus `_wait_for_settle()`.
+
 Nachführung/periodische Korrektur während des Trackens (BACKLOG.md Phase 5,
 weitere Punkte) sind noch nicht implementiert.
 """
@@ -84,11 +91,12 @@ from backend.app.api.calibration import _model_path
 from backend.app.api.camera import _do_capture, _do_solve, get_camera
 from backend.app.api.mount import get_mount
 from backend.app.astro.catalog import resolve_target
+from backend.app.astro.coordinates import j2000_to_date
 from backend.app.astro.site import location_from_config, now_utc
 from backend.app.calibration.roboscope import CalibrationModel
 from backend.app.config import get_config
 from backend.app.drivers.camera_asi import AsiCamera
-from backend.app.drivers.mount_exos2 import Exos2Mount
+from backend.app.drivers.mount_exos2 import Exos2Mount, HandboxError
 from backend.app.models.schemas import (
     CenteringStepInfo,
     GotoCenterRequest,
@@ -262,12 +270,93 @@ def _wait_for_settle(
     )
 
 
+# Nach dem Ende des GoTo kurz warten, bis das Rohr ausgeschwungen ist.
+_HANDBOX_SETTLE_S = 2.0
+
+
+def _handbox_goto(mount: Exos2Mount, ra_hours: float, dec_deg: float) -> tuple[float, float]:
+    """GoTo auf J2000-Koordinaten mit Handbox-Firmware K4b, wartet auf das
+    Ende. Liefert die gesendeten Koordinaten (Datum von heute)."""
+    ra_now, dec_now = j2000_to_date(ra_hours, dec_deg, now_utc())
+    try:
+        mount.goto_and_wait(ra_now, dec_now)
+    except (HandboxError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=f"GoTo fehlgeschlagen: {exc}") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"GoTo fehlgeschlagen: {exc}") from exc
+    time.sleep(_HANDBOX_SETTLE_S)
+    return ra_now, dec_now
+
+
+def _handbox_center(
+    body: GotoCenterRequest, mount: Exos2Mount, cam: AsiCamera, ra_hours: float, dec_deg: float
+) -> GotoCenterResult:
+    """Feinzentrieren mit Handbox-Firmware K4b: Bild, Lösung, Sync, GoTo."""
+    steps: list[CenteringStepInfo] = []
+
+    def result(converged: bool, message: str) -> GotoCenterResult:
+        logger.info("Feinzentrieren (Handbox): %s", message)
+        return GotoCenterResult(
+            target_name=body.name, real_ra_hours=ra_hours, real_dec_deg=dec_deg, converged=converged,
+            final_residual_arcsec=steps[-1].residual_arcsec if steps else None, steps=steps, message=message,
+        )
+
+    def failed(message: str) -> GotoCenterResult:
+        if not steps:
+            raise HTTPException(status_code=422, detail=message)
+        return result(False, message)
+
+    for iteration in range(1, body.max_iterations + 1):
+        capture_id = _do_capture(cam, mount)
+        solved = _do_solve(capture_id)
+        if not solved.success:
+            return failed(f"Solve fehlgeschlagen bei Iteration {iteration}: {solved.message}")
+
+        residual = _angular_separation_arcsec(ra_hours, dec_deg, solved.ra_hours, solved.dec_deg)
+        step = CenteringStepInfo(
+            iteration=iteration, capture_id=capture_id, solved_ra_hours=solved.ra_hours, solved_dec_deg=solved.dec_deg,
+            residual_arcsec=residual, applied_dra_deg=0.0, applied_ddec_deg=0.0,
+        )
+        steps.append(step)
+        try:
+            step.sync_accepted = mount.sync_checked(*j2000_to_date(solved.ra_hours, solved.dec_deg, now_utc()))
+        except (HandboxError, ValueError) as exc:
+            if residual > body.tolerance_arcsec:
+                return result(False, f"Sync bei Iteration {iteration} nicht möglich: {exc}")
+            logger.warning("Ziel ist zentriert, aber Sync nicht möglich: %s", exc)
+
+        if residual <= body.tolerance_arcsec:
+            return result(True, f"Konvergiert nach {iteration} Iteration(en).")
+        if iteration == body.max_iterations:
+            break
+        if not step.sync_accepted:
+            # Widerspruch zu den früheren Messpunkten. Dasselbe Ziel anzufahren
+            # bewegt nichts; meldet das nächste Bild denselben Ort, beginnt die
+            # Handbox mit ihm neu (z. B. nach verrutschter Achse).
+            continue
+        step.applied_dra_deg = _wrapped_ra_delta_hours(ra_hours, solved.ra_hours) * 15.0
+        step.applied_ddec_deg = dec_deg - solved.dec_deg
+        try:
+            _handbox_goto(mount, ra_hours, dec_deg)
+        except HTTPException as exc:
+            return result(False, str(exc.detail))
+
+    return result(False, f"Nicht konvergiert nach {body.max_iterations} Iteration(en) (Toleranz {body.tolerance_arcsec}\").")
+
+
 @router.post("/target", response_model=GotoTargetResult)
 def goto_target(body: GotoTargetRequest, mount: Exos2Mount = Depends(get_mount)):
     if not mount.is_connected:
         raise HTTPException(status_code=409, detail="Montierung nicht verbunden")
 
     ra_hours, dec_deg = _resolve_target_radec(body.name, body.ra_hours, body.dec_deg)
+
+    if mount.handbox_sync:
+        ra_now, dec_now = _handbox_goto(mount, ra_hours, dec_deg)
+        return GotoTargetResult(
+            target_name=body.name, real_ra_hours=ra_hours, real_dec_deg=dec_deg,
+            scope_ra_hours=ra_now, scope_dec_deg=dec_now, handbox_sync=True,
+        )
 
     model = _load_calibration()
     location = location_from_config(get_config().site)
@@ -329,6 +418,9 @@ def goto_center(
         raise HTTPException(status_code=409, detail="Kamera nicht verbunden")
 
     ra_hours, dec_deg = _resolve_target_radec(body.name, body.ra_hours, body.dec_deg)
+    if mount.handbox_sync:
+        return _handbox_center(body, mount, cam, ra_hours, dec_deg)
+
     # Für die Umrechnung des Korrektur-Deltas ins Teleskop-System (siehe
     # Moduldoc, Bugfix 2026-08-09) - anders als vorher braucht /center damit
     # jetzt ein vorhandenes Kalibriermodell, genau wie /target.

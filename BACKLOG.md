@@ -210,6 +210,17 @@
       bevor es antwortet. Stand 2026-08-09, noch nicht an echter Hardware
       verifiziert (zusammen mit dem Bug-4/5-Fix oben, in derselben Nacht).
 
+- [x] Handbox-Firmware K4b unterstützt (2026-12-27, private, gepatchte
+      Firmware, nur Zweig `handbox-k4b`): wird beim Verbinden an der Statusabfrage
+      0x27 (Version 2) erkannt. Dann bestimmt die Handbox die Aufstellung aus
+      den Syncs, das Kalibriermodell hier bleibt unbenutzt. J2000 wird auf das
+      Datum von heute umgerechnet, jedes gelöste Bild geht als geprüfter Sync
+      an die Handbox, das GoTo-Ende kommt aus der Statusabfrage. Gegen die
+      Firmware im Emulator geprüft, an echter Hardware noch nicht.
+- [ ] Ohne Internet und mit veralteten IERS-Daten bricht die Umrechnung in
+      Alt/Az mit ValueError ab (Kalibriermodell-Weg, nicht K4b): 12 Tests
+      schlagen deshalb derzeit fehl.
+
 ## Phase 6 – Web-Interface
 - [x] Grundgerüst: FastAPI liefert `frontend/index.html` unter `/` mit aus,
       blendfreies Schwarz/Rot-Schema, Vorschaubilder rot getönt

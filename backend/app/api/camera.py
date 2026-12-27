@@ -26,7 +26,9 @@ from backend.app import imaging
 from backend.app.api.mount import get_mount
 from backend.app.config import CAPTURES_DIR, get_config
 from backend.app.drivers.camera_asi import AsiCamera
-from backend.app.drivers.mount_exos2 import Exos2Mount
+from backend.app.astro.coordinates import j2000_to_date
+from backend.app.astro.site import now_utc, parse_capture_time
+from backend.app.drivers.mount_exos2 import Exos2Mount, separation_arcsec
 from backend.app.models.schemas import CameraSettingsRequest, CameraStatus, CaptureInfo, PlateSolveResult
 from backend.app.platesolve import astap
 
@@ -73,6 +75,7 @@ def _read_capture_info(capture_id: str) -> CaptureInfo:
         scope_dec_deg=float(header["SCOPEDEC"]) if "SCOPEDEC" in header else None,
         solved_ra_hours=(float(header["CRVAL1"]) / 15.0) % 24.0 if solved and "CRVAL1" in header else None,
         solved_dec_deg=float(header["CRVAL2"]) if solved and "CRVAL2" in header else None,
+        handbox_sync=bool(header.get("HBSYNC", False)),
     )
 
 
@@ -94,7 +97,9 @@ def _mount_position_header(mount: Exos2Mount) -> dict:
         return {}
     if ra is None or dec is None:
         return {}
+    extra = {"HBSYNC": (True, "Handbox korrigiert Aufstellung selbst")} if mount.handbox_sync else {}
     return {
+        **extra,
         "SCOPERA": (round(ra, 6), "Teleskop-RA [h], unkalibriert"),
         "SCOPEDEC": (round(dec, 6), "Teleskop-DEC [deg], unkalibriert"),
     }
@@ -195,7 +200,7 @@ def download_fits(capture_id: str):
 
 
 @router.post("/captures/{capture_id}/solve", response_model=PlateSolveResult)
-def solve_capture(capture_id: str):
+def solve_capture(capture_id: str, mount: Exos2Mount = Depends(get_mount)):
     """Plate-Solving einer bestehenden Aufnahme via ASTAP (lokal, kein
     Internetzugang nötig - im Gegensatz zu astro.catalog.resolve_target()).
 
@@ -204,9 +209,43 @@ def solve_capture(capture_id: str):
     der RoboScope-Kalibrierung (Phase 4): erst wenn wir zu einer bekannten
     Teleskop-RA/DEC-Stellung die reale Himmelsposition kennen, können wir
     daraus die tatsächliche Achsausrichtung der Montierung bestimmen.
+
+    Mit Handbox-Firmware K4b geht die Lösung zusätzlich als Sync an die
+    Handbox, falls das Rohr noch dort steht, wo die Aufnahme entstand.
     """
     result = _do_solve(capture_id)
-    return PlateSolveResult(**asdict(result))
+    response = PlateSolveResult(**asdict(result))
+    if result.success and mount.is_connected and mount.handbox_sync:
+        response.sync_accepted, response.sync_message = _sync_solution(capture_id, result, mount)
+    return response
+
+
+# Rohr gilt als unbewegt, wenn die gemeldete Position höchstens so weit von der
+# bei der Aufnahme abweicht (die Nachführung hält RA/DEC konstant).
+_SYNC_SAME_POSITION_ARCSEC = 30.0
+_SYNC_MAX_AGE_S = 600.0
+
+
+def _sync_solution(capture_id: str, result: astap.SolveResult, mount: Exos2Mount) -> tuple[bool | None, str]:
+    """Gelöste Aufnahme als Sync senden. (None, Grund), wenn nicht gesendet."""
+    info = _read_capture_info(capture_id)
+    if not info.handbox_sync or info.scope_ra_hours is None or info.scope_dec_deg is None:
+        return None, "Kein Sync: Aufnahme ohne passende Montierungsposition"
+    taken = parse_capture_time(info.timestamp)
+    now = now_utc()
+    if (now - taken).sec > _SYNC_MAX_AGE_S:
+        return None, "Kein Sync: Aufnahme ist zu alt"
+    ra, dec = mount.get_position()
+    if ra is None or dec is None:
+        return None, "Kein Sync: Position der Montierung unbekannt"
+    if separation_arcsec(info.scope_ra_hours, info.scope_dec_deg, ra, dec) > _SYNC_SAME_POSITION_ARCSEC:
+        return None, "Kein Sync: Montierung steht nicht mehr wie bei der Aufnahme"
+    try:
+        accepted = mount.sync_checked(*j2000_to_date(result.ra_hours, result.dec_deg, now))
+    except Exception as exc:
+        logger.warning("Sync nach Plate-Solve nicht möglich: %s", exc)
+        return None, f"Kein Sync: {exc}"
+    return accepted, "Sync übernommen" if accepted else "Sync von der Handbox abgewiesen"
 
 
 @router.get("/captures/{capture_id}/preview")
