@@ -258,6 +258,14 @@
       einbinden – Ansteuerung via Picamera2 liegt bereits als Referenz in
       `legacy_exos2/cam_api.py`, noch nicht migriert
 
+## Phase 8 – Lichtkurven (Exoplaneten, Veränderliche)
+- [x] Transitplaner (2026-12-27): `python scripts/transitplan.py 2027` schreibt
+      `data/plan/transite_2027.html` und `.csv` (nur lokal). Transite und Minima,
+      die samt Vor- und Nachlauf über der Horizontlinie eines Platzes liegen,
+      mit Seite der Montierung, Mond und geschätzter Messgenauigkeit.
+- [ ] Serienaufnahme mit fester Belichtung, Stern auf seinen Pixeln halten
+- [ ] Lichtkurve gegen Vergleichssterne schon während der Aufnahme
+
 ## Später / Ideen (nicht priorisiert)
 - [ ] Autostacking / Live-Stacking
 - [ ] Autofocus
