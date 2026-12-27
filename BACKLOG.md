@@ -210,6 +210,12 @@
       bevor es antwortet. Stand 2026-08-09, noch nicht an echter Hardware
       verifiziert (zusammen mit dem Bug-4/5-Fix oben, in derselben Nacht).
 
+- [x] Uhr der Handbox (2026-12-27, nur mit K4b): In Grundstellung wird ihre
+      Sternzeit an der gemeldeten RA gemessen. Bei mehr als 4 min Abweichung
+      oder ohne Messung sind Fahrten gesperrt (Stop und Parken nicht), sonst
+      gälten die Grenzen nicht. `POST /api/mount/clock/set` stellt Datum,
+      Uhrzeit und Standort. Messbar nur bis auf 12 h Sternzeit, weil die RA
+      genau in Grundstellung um 12 h springen kann.
 - [x] Skill für Claude Code (2026-12-27, `.claude/skills/roboscope/`): Ziele
       vorschlagen, prüfen, anfahren, zentrieren, aufnehmen. Bedient RoboScope
       nur über die HTTP-Schnittstelle, die Grenzen gelten also auch dort.

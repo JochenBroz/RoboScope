@@ -203,6 +203,7 @@ def test_every_motion_endpoint_is_guarded(guarded):
 def test_server_mount_uses_the_guard(monkeypatch):
     monkeypatch.setattr(mount_module, "_mount", None)
     assert mount_module.get_mount()._limit_check is limits_module.check_slew
+    assert mount_module.get_mount()._site is not None
 
 
 def test_limits_api(guarded, monkeypatch):

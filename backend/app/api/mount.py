@@ -15,7 +15,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 
 from backend.app.config import get_config
-from backend.app.drivers.mount_exos2 import Exos2Mount
+from backend.app.drivers.mount_exos2 import Exos2Mount, HandboxError
 from backend.app.limits import LimitError, check_slew
 from backend.app.models.schemas import MountGotoRequest, MountMoveRequest, MountStatus
 
@@ -34,7 +34,7 @@ def get_mount() -> Exos2Mount:
     if _mount is None:
         configured_port = get_config().mount.port
         port = None if configured_port in (None, "auto") else configured_port
-        _mount = Exos2Mount(port=port, limit_check=check_slew)
+        _mount = Exos2Mount(port=port, limit_check=check_slew, site=get_config().site)
     return _mount
 
 
@@ -48,6 +48,7 @@ def _status(m: Exos2Mount) -> MountStatus:
             # abfrage sterben (z. B. USB-Adapter gezogen) - dann sauber als
             # "getrennt" melden statt den Request mit 500 crashen zu lassen.
             logger.warning("Positionsabfrage fehlgeschlagen: %s", exc)
+    clock_state, clock_text = m.clock_state()
     return MountStatus(
         connected=m.is_connected,
         ra_hours=ra,
@@ -55,6 +56,8 @@ def _status(m: Exos2Mount) -> MountStatus:
         site_longitude_deg=m.site_lon,
         site_latitude_deg=m.site_lat,
         handbox_sync=m.is_connected and m.handbox_sync,
+        clock_state=clock_state,
+        clock_text=clock_text,
     )
 
 
@@ -91,6 +94,32 @@ def connect(m: Exos2Mount = Depends(get_mount)):
 @router.post("/disconnect", response_model=MountStatus)
 def disconnect(m: Exos2Mount = Depends(get_mount)):
     m.disconnect()
+    return _status(m)
+
+
+@router.post("/clock/set", response_model=MountStatus)
+def set_clock(m: Exos2Mount = Depends(get_mount)):
+    """Datum, Uhrzeit und Standort an die Handbox senden (Firmware K4b, nur in Grundstellung)"""
+    _require_connected(m)
+    try:
+        m.set_clock_and_site()
+    except HandboxError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Uhr stellen fehlgeschlagen: {exc}") from exc
+    return _status(m)
+
+
+@router.post("/clock/confirm", response_model=MountStatus)
+def confirm_clock(m: Exos2Mount = Depends(get_mount)):
+    """Der Nutzer hat Datum, Uhrzeit und Standort an der Handbox angesehen, weil sie nicht messbar sind"""
+    _require_connected(m)
+    try:
+        m.confirm_clock()
+    except LimitError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Bestätigen fehlgeschlagen: {exc}") from exc
     return _status(m)
 
 

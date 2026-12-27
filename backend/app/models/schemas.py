@@ -89,6 +89,9 @@ class MountStatus(BaseModel):
     site_latitude_deg: float | None = None
     # Handbox-Firmware K4b erkannt: Die Handbox korrigiert die Aufstellung selbst.
     handbox_sync: bool = False
+    # Uhr der Handbox, gemessen an der Sternzeit: off, ok, wrong, unknown, confirmed
+    clock_state: str = "off"
+    clock_text: str = ""
 
 
 class MountGotoRequest(BaseModel):

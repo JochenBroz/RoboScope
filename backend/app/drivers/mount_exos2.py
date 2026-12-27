@@ -53,10 +53,14 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 
 import numpy as np
 import serial
 import serial.tools.list_ports
+
+from backend.app.config import SiteConfig
+from backend.app.limits import LimitError, sidereal_hours
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +107,15 @@ def resolve_port() -> str:
             chosen.device,
         )
     return chosen.device
+
+
+def _wrap6(hours: float) -> float:
+    return (hours + 6.0) % 12.0 - 6.0
+
+
+def _hm(hours: float) -> str:
+    minutes = round(abs(hours) * 60.0)
+    return f"{minutes // 60} h {minutes % 60:02d} min" if minutes >= 60 else f"{minutes} min"
 
 
 class HandboxError(RuntimeError):
@@ -166,6 +179,15 @@ class Exos2Mount:
     _SYNC_STATUS_VERSION = 2
     # Nach dieser Zeit ohne neue Positionsmeldung gilt die letzte Position als veraltet.
     _POSITION_STALE_AFTER_S = 5.0
+    # Uhr der Handbox: In Grundstellung (DEC 90°, Gegengewicht unten) ist der
+    # Stundenwinkel -6 h, die gemeldete RA also ihre Sternzeit + 6 h. Steht die
+    # DEC-Achse um Bruchteile einer Bogensekunde auf der anderen Seite von 90°,
+    # sind es +6 h. Deshalb ist die Uhr nur bis auf 12 h Sternzeit messbar.
+    _HOME_DEC_DEG = 89.99
+    _HOME_RA_MINUS_LST_H = 6.0
+    CLOCK_TOLERANCE_H = 4.0 / 60.0  # 1° am Himmel; Eintippen auf die Minute genügt
+    _CLOCK_SAME_H = 0.005  # so gut müssen Meldungen übereinstimmen
+    _CLOCK_REPORTS = 3
 
     def __init__(
         self,
@@ -174,7 +196,14 @@ class Exos2Mount:
         timeout: float = 0.5,
         boot_delay: float = 2.0,
         limit_check: Callable[[float, float], None] | None = None,
+        site: SiteConfig | None = None,
     ):
+        # Mit Standort (und Firmware K4b) wird vor jeder Fahrt die Uhr der
+        # Handbox geprüft: Geht sie falsch, zeigt das Rohr woandershin als
+        # gemeldet, und die Grenzen für Horizont und Sonne gelten nicht.
+        self._site = site
+        self._reset_clock()
+        self._clock_wait_s = 8.0
         # Wird vor JEDER Fahrt aufgerufen und lehnt sie mit einer Ausnahme ab
         # (siehe backend/app/limits.py).
         self._limit_check = limit_check
@@ -230,6 +259,9 @@ class Exos2Mount:
 
         self._recv_buffer.clear()
         self._site_ready.clear()
+        with self._state_lock:
+            self._last_position_at = None
+            self._reset_clock()
         self._reader_running = True
         self._reader_thread = threading.Thread(target=self._reader_loop, daemon=True)
         self._reader_thread.start()
@@ -247,6 +279,7 @@ class Exos2Mount:
             self.site_lon, self.site_lat = self._wait_for_site(self._site_wait_timeout)
         logger.info("Mount verbunden (%s): Site LON=%s LAT=%s", port, self.site_lon, self.site_lat)
         self.handbox_sync = self._detect_handbox_sync()
+        self._refresh_clock()
         atexit.register(self.disconnect)
 
     def _detect_handbox_sync(self) -> bool:
@@ -382,7 +415,151 @@ class Exos2Mount:
                     )
                 self._last_ra, self._last_dec = val1, val2
                 self._last_position_at = now
+                self._note_clock(val1, val2, now)
         # Andere/unbekannte IDs (z. B. Echo eigener Kommandos) werden ignoriert.
+
+    # -- Uhr der Handbox ------------------------------------------------------
+    def _reset_clock(self) -> None:
+        self._at_home = False  # Achsen stehen still, DEC 90° heißt also Grundstellung
+        self._clock_reports = 0
+        self._clock_last_h = 0.0
+        self._clock_measured_at = 0.0
+        self.clock_offset_h: float | None = None  # Sternzeit der Handbox minus richtige, bis auf 12 h
+        self.clock_confirmed = False
+
+    def _note_clock(self, ra_hours: float, dec_deg: float, now: float) -> None:
+        """Bei jeder Positionsmeldung, `_state_lock` ist gehalten. Gilt erst
+        nach mehreren gleichen Werten: Am Ende einer Parkfahrt kann die RA-Achse
+        noch laufen."""
+        if self._site is None or not self._at_home or dec_deg < self._HOME_DEC_DEG:
+            self._clock_reports = 0
+            return
+        lst = sidereal_hours(datetime.now(timezone.utc), self._site.longitude_deg)
+        offset = _wrap6(ra_hours - self._HOME_RA_MINUS_LST_H - lst)
+        same = self._clock_reports > 0 and abs(_wrap6(offset - self._clock_last_h)) < self._CLOCK_SAME_H
+        self._clock_reports = self._clock_reports + 1 if same else 1
+        self._clock_last_h = offset
+        if self._clock_reports >= self._CLOCK_REPORTS:
+            self.clock_offset_h, self._clock_measured_at = offset, now
+            self.clock_confirmed = False
+        elif self.clock_offset_h is not None and abs(_wrap6(offset - self.clock_offset_h)) > 2 * self._CLOCK_SAME_H:
+            self.clock_offset_h = None  # Handbox neu gestartet oder Uhr verstellt
+
+    def _refresh_clock(self) -> None:
+        """Misst die Uhr, falls die Montierung in Grundstellung steht. Unterwegs
+        bleibt der letzte Wert dieser Verbindung gültig, ohne Abfrage."""
+        if self._site is None or not self.handbox_sync:
+            return
+        _, dec = self.get_position()
+        if dec is not None:
+            if dec < self._HOME_DEC_DEG:
+                return
+            with self._state_lock:
+                if self._at_home and self.clock_offset_h is not None and time.monotonic() - self._clock_measured_at < self._POSITION_STALE_AFTER_S:
+                    return
+        status = self.query_status()
+        if status is not None and status.state in (HandboxStatus.IDLE, HandboxStatus.PARKED):
+            asked = time.monotonic()
+            with self._state_lock:
+                if not self._at_home:
+                    self._at_home, self._clock_reports = True, 0
+            while time.monotonic() - asked < self._clock_wait_s:
+                with self._state_lock:
+                    if self._clock_measured_at > asked:
+                        break
+                    if self._last_position_at is not None and self._last_position_at > asked and self._last_dec < self._HOME_DEC_DEG:
+                        break
+                time.sleep(0.05)
+        time.sleep(self._command_gap)  # sonst verwirft die Handbox den nächsten Befehl
+
+    def clock_state(self) -> tuple[str, str]:
+        """(Kennung, Text): off = nicht prüfbar (kein Standort, andere Firmware),
+        ok, wrong, unknown = nicht gemessen, confirmed = vom Nutzer bestätigt"""
+        if self._site is None or not self.handbox_sync or not self.is_connected:
+            return "off", ""
+        with self._state_lock:
+            offset, confirmed = self.clock_offset_h, self.clock_confirmed
+        if offset is None:
+            if confirmed:
+                return "confirmed", "Uhr der Handbox: vom Nutzer bestätigt, nicht gemessen"
+            return "unknown", (
+                "Uhr der Handbox nicht geprüft, das geht nur in Grundstellung. "
+                "Parken, oder Datum, Uhrzeit und Standort an der Handbox ansehen und bestätigen"
+            )
+        if abs(offset) <= self.CLOCK_TOLERANCE_H:
+            return "ok", "Uhr der Handbox stimmt" if abs(offset) < 0.5 / 60 else f"Uhr der Handbox stimmt auf {_hm(offset)}"
+        size = f"{_hm(offset)} {'nach' if offset < 0 else 'vor'}" if abs(offset) < 1.5 else "um Stunden daneben"
+        return "wrong", (
+            f"Uhr oder Standort der Handbox falsch: Sternzeit {size}. "
+            "Erst die Einrichtung an der Handbox abschließen, dann Uhr und Standort stellen"
+        )
+
+    def _check_clock(self) -> None:
+        self._refresh_clock()
+        state, text = self.clock_state()
+        if state in ("wrong", "unknown"):
+            raise LimitError(text)
+
+    def confirm_clock(self) -> None:
+        """Nutzer hat Datum, Uhrzeit und Standort an der Handbox angesehen. Nur
+        wenn nicht messbar, eine gemessene Abweichung gilt immer."""
+        self._refresh_clock()
+        state, text = self.clock_state()
+        if state == "wrong":
+            raise LimitError(text)
+        if state == "unknown":
+            with self._state_lock:
+                self.clock_confirmed = True
+            logger.warning("Uhr der Handbox vom Nutzer bestätigt, nicht gemessen.")
+
+    def set_clock_and_site(self) -> None:
+        """Stellt Datum, Uhrzeit, Zeitzone und Standort der Handbox nach Rechner
+        und Konfiguration und prüft das Ergebnis. Nur in Grundstellung: Beide
+        Befehle halten die Montierung an, und Messpunkte einer Ausrichtung
+        würden mit einer neuen Uhrzeit falsch."""
+        if self._site is None or not self.handbox_sync:
+            raise HandboxError("Uhr stellen geht nur mit Handbox-Firmware K4b")
+        self._refresh_clock()
+        slew_id = self._slew_id
+        with self._state_lock:
+            home = self._at_home and self._clock_reports > 0
+        if not home:
+            raise HandboxError("Uhr stellen geht nur in Grundstellung, bitte erst parken")
+        lon, lat = self._site.longitude_deg, self._site.latitude_deg
+        zone = round(-time.timezone / 3600)  # ohne Sommerzeit
+        ahead = 0  # Sommerzeit an der Handbox eingeschaltet: Ihre Uhr läuft dann 1 h vor
+        for _ in range(4):
+            with self._motion_lock:
+                if slew_id != self._slew_id:
+                    raise HandboxError("Uhr stellen abgebrochen (Stop, Parken oder neues Ziel)")
+                for _ in range(2):  # zweimal: Ein verlorener Befehl fiele bei 12 h Abweichung nicht auf
+                    t = datetime.now(timezone.utc) + timedelta(hours=zone + ahead, seconds=0.5)
+                    self._write_command(
+                        "set_data",
+                        bytes([t.year // 100, t.year % 100, t.month, t.day]),
+                        bytes([t.hour, t.minute, t.second, zone + 12]),
+                    )
+                    time.sleep(self._command_gap)
+                self._write_float_command("set_site", lon, lat)
+            time.sleep(self._command_gap)
+            self._site_ready.clear()
+            self._write_command("site")
+            got_lon, got_lat = self._wait_for_site(self._site_wait_timeout)
+            with self._state_lock:
+                self.clock_offset_h, self._clock_reports = None, 0
+            time.sleep(self._command_gap)
+            self._refresh_clock()
+            with self._state_lock:
+                offset = self.clock_offset_h
+            site_ok = got_lon is not None and abs(got_lon - lon) < 0.01 and abs(got_lat - lat) < 0.01
+            if site_ok and offset is not None:
+                if abs(offset) <= 0.5 / 60:
+                    logger.info("Uhr und Standort der Handbox gestellt (Abweichung %.0f s).", offset * 3600)
+                    return
+                if ahead == 0 and abs(offset + 1.0) < 1.0 / 60:
+                    ahead = 1
+        state, text = self.clock_state()
+        raise HandboxError("Handbox hat Uhr und Standort nicht richtig übernommen. " + text)
 
     # -- Öffentliche API ------------------------------------------------------
     def get_position(self) -> tuple[float | None, float | None]:
@@ -419,10 +596,16 @@ class Exos2Mount:
             raise ValueError(f"RA/DEC außerhalb des gültigen Bereichs: {ra_hours}h, {dec_deg}°")
         if self._limit_check is not None:
             self._limit_check(ra_hours, dec_deg)
+        # Die Prüfung der Uhr kann Sekunden dauern: Ein Stop in dieser Zeit gilt.
+        if expected_slew_id is None:
+            expected_slew_id = self._slew_id
+        self._check_clock()
         with self._motion_lock:
-            if expected_slew_id is not None and expected_slew_id != self._slew_id:
+            if expected_slew_id != self._slew_id:
                 raise HandboxError("Fahrt abgebrochen (Stop, Parken oder neues Ziel)")
             self._slew_id += 1
+            with self._state_lock:
+                self._at_home = False
             self._write_float_command("goto", ra_hours, dec_deg)
             return self._slew_id
 
@@ -513,6 +696,8 @@ class Exos2Mount:
         with self._motion_lock:
             self.stop_count += 1
             self._slew_id += 1
+            with self._state_lock:
+                self._at_home = cmd == "park"  # nach Stop fragt die nächste Prüfung neu
             self._write_command(cmd)
 
     def stop(self) -> None:

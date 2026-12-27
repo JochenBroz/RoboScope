@@ -14,6 +14,7 @@ Alle Befehle im Ordner RoboScope, `RS` steht für `uv run python .claude/skills/
 | `RS plan [--um 21:30]` | freie Ziele am Platz, ohne Bewegung |
 | `RS pruefen "M 13" [--um 21:30]` | ein Ziel, ohne Bewegung |
 | `RS verbinden` / `RS trennen` | Montierung und Kamera |
+| `RS uhr --stellen` | Datum, Uhrzeit und Standort an die Handbox senden, ohne Bewegung |
 | `RS anfahren "M 13"` | **bewegt**, wartet auf das Ende (bis 5 min) |
 | `RS zentrieren "M 13"` | **bewegt**: Bild, Lösung, Sync, erneutes Anfahren |
 | `RS bild --s 10 --gain 250 --n 3` | Aufnahmen mit Messwerten und Vorschaubild |
@@ -26,13 +27,18 @@ Alle Befehle im Ordner RoboScope, `RS` steht für `uv run python .claude/skills/
 3. **Tagbetrieb** (`RS tagbetrieb --deckel-ist-drauf`) nur, wenn der Nutzer in diesem Gespräch ausdrücklich bestätigt hat, dass der Deckel jetzt auf dem Teleskop ist. Nie aus dem Zusammenhang schließen. Auch vor `RS parken` am Tag nach dem Deckel fragen, Parken ist nicht gesperrt.
 4. **Eine Ablehnung ist endgültig.** Kein anderer Platz, kein Platz `frei` und keine geänderte Konfiguration, um ein gesperrtes Ziel zu erreichen, außer der Nutzer verlangt genau das. Stattdessen den Grund nennen und eine Alternative aus `RS plan` anbieten.
 5. **Nur diese Befehle zum Bewegen.** Keinen Sync von Hand (`/api/mount/sync`): Ein falscher Messpunkt verdirbt die Ausrichtung. Während `anfahren` oder `zentrieren` läuft, keinen zweiten Fahrbefehl senden.
-6. **Aufnahmen nie ungefragt löschen.** Standort, Horizontlinien und Firmware des Nutzers sind privat und gehören nicht ins Repository.
+6. **Uhr der Handbox:** Ist sie falsch, zeigt das Rohr woandershin als gemeldet, und der Schutz vor Sonne, Bäumen und Häusern gilt nicht. `RS uhr --an-der-handbox-geprueft` nur, wenn der Nutzer in diesem Gespräch Datum, Uhrzeit, Zeitzone und Standort an der Handbox abgelesen und genannt hat.
+7. **Aufnahmen nie ungefragt löschen.** Standort, Horizontlinien und Firmware des Nutzers sind privat und gehören nicht ins Repository.
+
+In der Shell (zsh) `rs() { uv run python .claude/skills/roboscope/scripts/rs.py "$@"; }` benutzen, keine Variable mit Leerzeichen.
 
 ## Ablauf
 
 **Server:** `RS zustand`. Ist er nicht erreichbar, im Hintergrund starten: `uv run uvicorn backend.app.main:app --host 127.0.0.1 --port 8000`. Er endet mit der Sitzung, das dem Nutzer sagen. Vor dem Beenden parken und trennen.
 
-**Vorbereitung durch den Nutzer:** Montierung in Grundstellung grob nach Norden, einschalten, Datum, Uhrzeit und Standort an der Handbox kontrollieren. Erst dann `RS verbinden`. „Durch die Handbox (K4b)“ muss erscheinen, sonst abbrechen: Ohne diese Firmware gelten die Angaben hier nicht. Dann den Platz bestätigen lassen, RoboScope merkt sich den letzten.
+**Vorbereitung durch den Nutzer:** Montierung in Grundstellung grob nach Norden, einschalten und die Einrichtung an der Handbox (Datum, Sommerzeit, Standort) mit Enter **ganz** abschließen. Die Uhr läuft ausgeschaltet nicht zuverlässig weiter. Erst dann `RS verbinden`. „Durch die Handbox (K4b)“ muss erscheinen, sonst abbrechen: Ohne diese Firmware gelten die Angaben hier nicht. Dann den Platz bestätigen lassen, RoboScope merkt sich den letzten.
+
+**Uhr:** `RS zustand` zeigt, ob die Uhr der Handbox stimmt. Nach dem Einschalten immer `RS uhr --stellen`, das ist genauer als Eintippen. Gemessen wird in Grundstellung an der Sternzeit, und nur bis auf 12 Stunden: Ein Fehler von genau 12 Stunden oder einem halben Jahr im Datum fällt nicht auf. Drückt der Nutzer danach noch Enter in der Einrichtung, ist die Uhr wieder verstellt. RoboScope meldet 0°/0° als Standort, wenn noch keiner gesendet wurde; das ist kein Fehler.
 
 **Scharfstellen:** `RS anfahren` auf einen hellen Stern, `RS bild --s 0.5`. Der Nutzer dreht am Fokus, am besten mit der Live-Vorschau im Browser (http://127.0.0.1:8000); solange sie läuft, keine eigenen Aufnahmen. Danach `RS bild --s 2` und den Sterndurchmesser vergleichen: kleiner ist schärfer.
 
@@ -51,6 +57,8 @@ Alle Befehle im Ordner RoboScope, `RS` steht für `uv run python .claude/skills/
 | Meldung | Bedeutung |
 |---|---|
 | ohne Positionsmeldung | Handbox aus oder neu gestartet: `trennen`, `verbinden` |
+| Uhr oder Standort der Handbox falsch | Einrichtung an der Handbox abschließen, dann `RS uhr --stellen`. Bleibt eine Abweichung, steht die Montierung nicht in Grundstellung: `RS parken`, sonst aus- und in Grundstellung wieder einschalten |
+| Uhr der Handbox nicht geprüft | Verbunden, während sie nicht in Grundstellung stand: `RS parken` (Deckel und Weg beachten), oder der Nutzer liest die Uhr ab (Regel 6) |
 | Lösen fehlgeschlagen | Vorschaubild ansehen: unscharf, Wolken, Deckel, zu kurz belichtet, Striche? Erst Ursache beheben, dann einmal wiederholen |
 | Sync NICHT übernommen | Messpunkt widerspricht den früheren. Beim nächsten gleichen Ergebnis beginnt die Handbox neu; wiederholt es sich, Achsklemmen und Balance prüfen lassen |
 | Restfehler wird nicht kleiner | nicht weiter wiederholen: Achse rutscht, Spiel oder falsche Uhrzeit |

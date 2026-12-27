@@ -5,6 +5,8 @@
 
   zustand                       Server, Montierung, Kamera, Platz, Sonne
   verbinden | trennen           Montierung und Kamera
+  uhr --stellen                 Datum, Uhrzeit, Standort an die Handbox senden (nur in Grundstellung)
+  uhr --an-der-handbox-geprueft Nutzer hat sie abgelesen, weil sie nicht messbar sind
   platz [KENNUNG]               Beobachtungsplatz zeigen oder wählen
   plan [--um HH:MM]             lohnende Ziele, die am Platz frei stehen (ohne Bewegung)
   pruefen ZIEL [--um HH:MM]     ein Ziel prüfen (ohne Bewegung)
@@ -141,6 +143,8 @@ def zustand():
     print("Montierung:", lage)
     if m["connected"]:
         print("Ausrichtung:", "durch die Handbox (K4b)" if m["handbox_sync"] else "KEINE K4b-Firmware erkannt")
+        if m["clock_text"]:
+            print(m["clock_text"] + (". Fahren GESPERRT" if m["clock_state"] in ("wrong", "unknown") else ""))
     print("Kamera:", f"verbunden, Gain {k['gain']}, {k['exposure_s']} s" if k["connected"] else "getrennt")
     print("Platz:", g["places"].get(g["place"], "nicht gewählt") if g["places"] else "keine Plätze eingerichtet",
           "| wählbar:", ", ".join(g["places"]))
@@ -273,6 +277,8 @@ def main():
             q.add_argument("--um")
     q = s.add_parser("bild")
     q.add_argument("--s", type=float), q.add_argument("--gain", type=int), q.add_argument("--n", type=int, default=1)
+    q = s.add_parser("uhr").add_mutually_exclusive_group(required=True)
+    q.add_argument("--stellen", action="store_true"), q.add_argument("--an-der-handbox-geprueft", action="store_true")
     q = s.add_parser("tagbetrieb").add_mutually_exclusive_group(required=True)
     q.add_argument("--deckel-ist-drauf", action="store_true"), q.add_argument("--aus", action="store_true")
     a = p.parse_args()
@@ -292,6 +298,8 @@ def main():
                 raise Fehler("; ".join(fehler))
         elif a.b == "trennen":
             api("/camera/disconnect", post=True), api("/mount/disconnect", post=True), zustand()
+        elif a.b == "uhr":
+            api("/mount/clock/" + ("set" if a.stellen else "confirm"), post=True, dauer=90), zustand()
         elif a.b == "platz":
             if a.kennung:
                 api("/limits/place", {"place": a.kennung})

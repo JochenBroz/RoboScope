@@ -185,7 +185,9 @@
       <span id="mount-position" class="muted">-</span>
     </div>
     <div class="row">
-      <span id="mount-site" class="muted"></span>
+      <span id="mount-clock" class="muted"></span>
+      <button id="btn-clock-set" onclick="setClock()" style="display:none">Uhr und Standort stellen</button>
+      <button id="btn-clock-confirm" onclick="confirmClock()" style="display:none">Uhr ist geprüft</button>
     </div>
     <div class="row">
       <label for="in-mount-ra">RA (h)</label>
@@ -763,13 +765,30 @@ function setMountStatus(status) {
     posEl.textContent = "-";
   }
 
-  const siteEl = document.getElementById("mount-site");
-  if (mountConnected && status.site_longitude_deg !== null && status.site_latitude_deg !== null) {
-    siteEl.textContent =
-      "Standort laut Montierung: LON " + status.site_longitude_deg.toFixed(3) +
-      "°  LAT " + status.site_latitude_deg.toFixed(3) + "°";
-  } else {
-    siteEl.textContent = "";
+  const clockEl = document.getElementById("mount-clock");
+  clockEl.textContent = status.clock_text;
+  clockEl.classList.toggle("muted", !["wrong", "unknown"].includes(status.clock_state));
+  document.getElementById("btn-clock-set").style.display = ["wrong", "ok"].includes(status.clock_state) ? "" : "none";
+  document.getElementById("btn-clock-confirm").style.display = status.clock_state === "unknown" ? "" : "none";
+}
+
+async function setClock() {
+  if (!confirm("Ist die Einrichtung an der Handbox abgeschlossen (Datum, Sommerzeit, Standort mit Enter bestätigt)? Sonst überschreibt sie die Uhrzeit wieder.")) return;
+  log("Stelle Uhr und Standort der Handbox...");
+  try {
+    setMountStatus(await mountApi("/clock/set", { method: "POST" }));
+    log("Uhr und Standort der Handbox gestellt.");
+  } catch (e) {
+    log("Uhr stellen: " + e.message, true);
+  }
+}
+
+async function confirmClock() {
+  if (!confirm("Stimmen Datum, Uhrzeit, Zeitzone und Standort auf der Anzeige der Handbox? Davon hängt der Schutz vor Sonne, Bäumen und Häusern ab.")) return;
+  try {
+    setMountStatus(await mountApi("/clock/confirm", { method: "POST" }));
+  } catch (e) {
+    log("Uhr: " + e.message, true);
   }
 }
 

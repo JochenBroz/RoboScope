@@ -14,6 +14,9 @@ from backend.app.main import app
 class FakeExos2Mount:
     """Erfüllt dieselbe Schnittstelle wie Exos2Mount, ohne Hardware."""
 
+    def clock_state(self):
+        return "off", ""
+
     def __init__(self):
         self._connected = False
         self.handbox_sync = False
